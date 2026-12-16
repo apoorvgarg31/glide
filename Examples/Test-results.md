@@ -1,5 +1,22 @@
 # Glide test run · 17 December 2026
 
+## Glide 0.5.0 on Mac
+
+| Check | Result |
+| --- | --- |
+| Local build on Apple silicon | 484 offline checks passed with Xcode 27. |
+| [GitHub on Apple silicon](https://github.com/apoorvgarg31/glide/actions/runs/49912311106) | 482 offline checks passed. The app built, installed and passed signature verification. |
+| [GitHub on Intel](https://github.com/apoorvgarg31/glide/actions/runs/49917014639) | 482 offline checks passed. The setup script built and verified the app in a temporary home folder with spaces. A second install stopped and the original executable retained its checksum. |
+| [Public setup ZIP](https://github.com/apoorvgarg31/glide/releases/tag/v0.5.0) | The download matched the published SHA-256 checksum. The installer ran with `--no-open` in a clean test folder on Apple silicon. The test covered the build and signature, leaving Finder's first-open prompts untested. |
+
+The [app registration checks](../Tests/Conversation.swift) depend on installed apps. The local Mac also had Outlook and ChatGPT. None of the offline checks needs an API key.
+
+### What the demo shows
+
+The [12-second demo](https://cdn.jsdelivr.net/gh/apoorvgarg31/glide@main/Examples/Glide-Demo.mp4) uses Glide’s [Text panel](../Sources/Controller.swift), [plan handling](../Sources/Pilot.swift) and [drawing layer](../Sources/Canvas.swift) over the included illustration. Three sample model replies drive the drawing, diagram and follow-up. The clip uses no live microphone, API call or desktop recording. Its timing is for playback. For measurements from a real model session, see [Live Text session on 0.5.0](#live-text-session-on-050).
+
+## Earlier versions
+
 [0.4 overlay](Glide-Overlay.png) · [Artwork](Ocean-Beach.png) · [Public source video at 4h 52m 16s](https://www.youtube.com/watch?v=-NYwPngJBi8&t=17536s)
 
 ## What happened on the Mac
