@@ -17,7 +17,8 @@ concurrency:
 jobs:
   macos:
     name: macOS checks
-    runs-on: macos-26
+    # Exercise both architectures without making PRs wait for Apple silicon capacity.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
