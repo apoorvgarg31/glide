@@ -1,0 +1,27 @@
+name: Suggest a feature
+description: Show us a task that could feel easier on your Mac.
+title: "[Idea] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: "This is public. Use made-up examples and leave out any private details."
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: Describe one task and where you get stuck today.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How should Glide respond?
+      description: Give an example request and tell us what you would expect to see.
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: What should stay under your control?
+      description: Mention anything Glide should ask permission for or leave untouched.

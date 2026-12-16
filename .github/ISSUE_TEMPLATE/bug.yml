@@ -1,0 +1,45 @@
+name: Report a bug
+description: Describe something that stopped working or behaved unexpectedly.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For unintended access or a security concern, [report privately](https://github.com/apoorvgarg31/glide/security/advisories/new).
+        Use fictional examples. Leave out API keys, session traces, audio and private desktop screenshots.
+  - type: input
+    id: environment
+    attributes:
+      label: Glide and macOS versions
+      placeholder: "Glide 0.5.0, macOS 26, Apple silicon"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Where did this happen?
+      options:
+        - Installation or permissions
+        - Preview
+        - Voice
+        - Text
+        - Local
+        - Camera
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the app in front and a harmless example command if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened instead?
+      description: Include any safe, short error message and whether it happens every time.
+    validations:
+      required: true

@@ -1,0 +1,47 @@
+name: Checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS checks
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the installer and toolchain
+        run: |
+          test -x "Install Glide.command"
+          bash -n "Install Glide.command"
+          plutil -lint Info.plist
+          xcrun swiftc --version
+      - name: Run offline tests
+        run: make test
+      - name: Build and verify an isolated installation
+        run: |
+          destination="$RUNNER_TEMP/Glide test/Applications"
+          make install INSTALL_DIR="$destination"
+          app="$destination/Glide.app"
+          codesign --verify --strict --deep "$app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = local.glide.pilot
+          test -x "$app/Contents/MacOS/Glide"
+          test -x "$app/Contents/Helpers/GlideTraceExpiry"
+          if make install INSTALL_DIR="$destination"; then
+            echo "The installer accepted an existing app."
+            exit 1
+          fi
+          codesign --verify --strict --deep "$app"
