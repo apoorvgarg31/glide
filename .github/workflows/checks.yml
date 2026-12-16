@@ -33,15 +33,18 @@ jobs:
         run: make test
       - name: Build and verify an isolated installation
         run: |
-          destination="$RUNNER_TEMP/Glide test/Applications"
-          make install INSTALL_DIR="$destination"
-          app="$destination/Glide.app"
+          export HOME="$RUNNER_TEMP/Glide test"
+          mkdir -p "$HOME"
+          "./Install Glide.command" --no-open
+          app="$HOME/Applications/Glide.app"
           codesign --verify --strict --deep "$app"
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = local.glide.pilot
           test -x "$app/Contents/MacOS/Glide"
           test -x "$app/Contents/Helpers/GlideTraceExpiry"
-          if make install INSTALL_DIR="$destination"; then
+          shasum -a 256 "$app/Contents/MacOS/Glide" > "$RUNNER_TEMP/glide.sha256"
+          if "./Install Glide.command" --no-open; then
             echo "The installer accepted an existing app."
             exit 1
           fi
+          shasum -a 256 -c "$RUNNER_TEMP/glide.sha256"
           codesign --verify --strict --deep "$app"
