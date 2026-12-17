@@ -2,7 +2,7 @@
 <h1 align="center">Glide</h1>
 <p align="center">
   <strong>An open-source alternative to <a href="https://openai.com/index/meet-skydive/">OpenAI’s Skydive</a> for Mac.</strong><br>
-  Talk to your Mac. Watch it draw the answer right on your screen.
+  Ask your Mac to find headphones. Then ask it to draw how search works, right over the results.
 </p>
 <p align="center">
   <a href="#install">Install</a> ·
@@ -11,10 +11,10 @@
   <a href="docs/guide.md">Guide</a>
 </p>
 
-[![Glide marks a sunlit wall, diagrams how a web page loads, then adds a note explaining the cache. Play the 12-second demo.](.github/glide-demo.gif)](https://cdn.jsdelivr.net/gh/apoorvgarg31/glide@main/Examples/Glide-Demo.mp4)
-
 <p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/apoorvgarg31/glide@main/Examples/Glide-Demo.mp4"><strong>Watch the 12-second demo</strong></a> · Glide 0.5 interface with sample model replies
+  <a href="https://github.com/apoorvgarg31/glide/releases/download/v0.6.2/Glide-Search.mp4"><img src=".github/glide-search.gif" width="384" alt="Glide searches Amazon for headphones, compares two ratings and draws a search diagram. The page scrolls behind the drawing."></a><br>
+  <a href="https://github.com/apoorvgarg31/glide/releases/download/v0.6.2/Glide-Search.mp4"><strong>Download the 26-second demo with sound</strong></a><br>
+  <sub>Recorded in Text mode on Glide 0.5 with a voiceover. Waits and retries trimmed. The current panel is smaller.</sub>
 </p>
 
 ## What is Glide?
@@ -25,19 +25,19 @@ Glide is a native Mac assistant you can speak or type to. Ask it to open a brows
 
 ## Install
 
-**[Download Glide for Mac](https://github.com/apoorvgarg31/glide/releases/latest/download/Glide-macOS.zip)** · macOS 14 or later · Apple silicon and Intel · No Xcode needed
+**Recommended for 0.6.2** · Install [Xcode 26 or later](https://developer.apple.com/xcode/) and open it once. [Download Glide Setup](https://github.com/apoorvgarg31/glide/releases/latest/download/Glide-Setup.zip), unzip it and double-click **Install Glide.command**. It builds Glide on your Mac and opens it.
 
-Unzip the download, move **Glide** to Applications and open it. If you're updating, quit Glide and move the previous copy aside first. The app is locally signed and lacks Apple notarization. If macOS blocks it, keep your security settings in place and build from source below.
-
-[Source installer](https://github.com/apoorvgarg31/glide/releases/latest/download/Glide-Setup.zip) · [Release notes](https://github.com/apoorvgarg31/glide/releases/latest) · [SHA-256 checksums](https://github.com/apoorvgarg31/glide/releases/latest/download/SHA256SUMS.txt)
-
-**From source** · Open [Xcode 26 or later](https://developer.apple.com/xcode/) once to finish setup. Then paste these three lines into Terminal.
+**Prefer Terminal?** With Xcode ready, paste these three lines. Use this route if macOS blocks the downloaded installer.
 
 ```sh
 git clone https://github.com/apoorvgarg31/glide.git
 cd glide
 make run
 ```
+
+**[Prebuilt Mac ZIP](https://github.com/apoorvgarg31/glide/releases/latest/download/Glide-macOS.zip)** · Apple silicon and Intel, macOS 14 or later. Unzip it and move Glide to Applications. Gatekeeper rejected this locally signed, unnotarized app on our test Mac. If it blocks the app, keep your security settings in place and use the source build above.
+
+[Release notes](https://github.com/apoorvgarg31/glide/releases/latest) · [SHA-256 checksums](https://github.com/apoorvgarg31/glide/releases/latest/download/SHA256SUMS.txt)
 
 **Prefer a coding agent?** Give it this prompt.
 
@@ -48,9 +48,9 @@ Leave Glide open for me to enter my own key and grant permissions.
 ```
 
 <details>
-<summary>Download the source installer, update or uninstall</summary>
+<summary>Install location, updates and removal</summary>
 
-[Download Glide Setup](https://github.com/apoorvgarg31/glide/releases/latest/download/Glide-Setup.zip), unzip it and double-click **Install Glide.command**. It uses the same build tools, checks the local signature and opens `~/Applications/Glide.app`. It leaves existing installations alone. This preview builds from source without Apple notarization. If macOS blocks the script, keep your security settings in place and use the Terminal steps above.
+The source installer verifies the local signature and opens `~/Applications/Glide.app`. It leaves existing installations alone.
 
 `make run` opens the app in your project folder. To install into your home Applications folder without launching, use `make install`. Quit Glide and move the previous app aside before updating. A new local build may need fresh permissions. To uninstall, choose **… → Setup → Forget** if you saved a key, quit Glide and move the app to the Trash.
 
