@@ -25,7 +25,11 @@ Glide is a native Mac assistant you can speak or type to. Ask it to open a brows
 
 ## Install
 
-**With a prebuilt ZIP** · If your [release](https://github.com/apoorvgarg31/glide/releases) includes `Glide-macOS.zip`, unzip it, move **Glide** to Applications and open it. It runs on Apple silicon and Intel Macs with macOS 14 or later, without Xcode. Preview builds are locally signed and lack Apple notarization. If macOS blocks one, keep your security settings in place and use the source install below.
+**[Download Glide for Mac](https://github.com/apoorvgarg31/glide/releases/latest/download/Glide-macOS.zip)** · macOS 14 or later · Apple silicon and Intel · No Xcode needed
+
+Unzip the download, move **Glide** to Applications and open it. If you're updating, quit Glide and move the previous copy aside first. The app is locally signed and lacks Apple notarization. If macOS blocks it, keep your security settings in place and build from source below.
+
+[Source installer](https://github.com/apoorvgarg31/glide/releases/latest/download/Glide-Setup.zip) · [Release notes](https://github.com/apoorvgarg31/glide/releases/latest) · [SHA-256 checksums](https://github.com/apoorvgarg31/glide/releases/latest/download/SHA256SUMS.txt)
 
 **From source** · Open [Xcode 26 or later](https://developer.apple.com/xcode/) once to finish setup. Then paste these three lines into Terminal.
 
@@ -86,7 +90,7 @@ The optional camera check classifies one frame locally. Glide does not save sess
 
 ## Testing and results
 
-Run `make test` for the offline suite. It needs no API key. The [0.6.2 development build](Examples/Test-results.md#glide-062-on-mac) passed 622 checks on Apple silicon.
+Run `make test` for the offline suite. It needs no API key. [Glide 0.6.2 (build 12)](Examples/Test-results.md#glide-062-on-mac) passed 622 checks on Apple silicon.
 
 - **Responsiveness.** Single actions use a shorter model reply. Glide can look for controls while the reply arrives, and clicks can land before the pointer animation finishes. [See the measurements](Examples/Test-results.md#glide-062-on-mac).
 - **Website searches.** [Private Chrome tests](Examples/Test-results.md#local-commands-in-private-chrome) covered searches on Amazon UK, YouTube and Google. They tested Local commands without voice planning.
