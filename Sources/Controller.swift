@@ -1,378 +1,345 @@
 import SwiftUI
 
-struct MotionPreview: View {
-    let pace: Pace
-    @State private var atEnd = false
-    @State private var start = Date.distantPast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var duration: Double { reduceMotion ? 0 : pace.seconds(distance: 600) }
-
-    private func draw(_ context: inout GraphicsContext, _ size: CGSize, _ t: Double) {
-        let origin = CGPoint(x: 17, y: size.height - 25)
-        let end = CGPoint(x: size.width - 17, y: 15)
-        var path = Path()
-        path.move(to: origin)
-        path.addLine(to: end)
-        context.stroke(path, with: .color(.white.opacity(0.6)), style: StrokeStyle(lineWidth: 1.4, dash: [3, 5]))
-        for p in [origin, end] {
-            let ring = Path(ellipseIn: CGRect(x: p.x - 11, y: p.y - 11, width: 22, height: 22))
-            context.fill(ring, with: .color(.mint.opacity(0.28)))
-            context.stroke(ring, with: .color(.mint), lineWidth: 2)
+// The upper edge follows the bottom of the menu bar. Nothing sits under the camera cutout.
+private struct Notch: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let lip: CGFloat = 9
+        let r: CGFloat = min(20, h / 2)
+        return Path { path in
+            path.move(to: .zero)
+            path.addLine(to: CGPoint(x: w, y: 0))
+            path.addQuadCurve(to: CGPoint(x: w - lip, y: lip), control: CGPoint(x: w - lip, y: 0))
+            path.addLine(to: CGPoint(x: w - lip, y: h - r))
+            path.addQuadCurve(to: CGPoint(x: w - lip - r, y: h), control: CGPoint(x: w - lip, y: h))
+            path.addLine(to: CGPoint(x: lip + r, y: h))
+            path.addQuadCurve(to: CGPoint(x: lip, y: h - r), control: CGPoint(x: lip, y: h))
+            path.addLine(to: CGPoint(x: lip, y: lip))
+            path.addQuadCurve(to: .zero, control: CGPoint(x: lip, y: 0))
         }
-        let f = atEnd ? t : 1 - t
-        let x = origin.x + (end.x - origin.x) * f
-        let y = origin.y + (end.y - origin.y) * f
-        var pointer = Path()
-        pointer.move(to: CGPoint(x: x - 1, y: y - 2))
-        for (dx, dy) in [(0, 18), (5, 15), (9, 21), (13, 19), (9, 13), (17, 13)] {
-            pointer.addLine(to: CGPoint(x: x + CGFloat(dx), y: y + CGFloat(dy)))
-        }
-        pointer.closeSubpath()
-        context.addFilter(.shadow(color: .black.opacity(0.4), radius: 2, y: 2))
-        context.fill(pointer, with: .color(.white))
     }
+}
+
+private struct Wave: View {
+    var level: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        Button {
-            start = Date()
-            atEnd.toggle()
-        } label: {
-            VStack(spacing: 10) {
-                HStack {
-                    Label("Preview motion", systemImage: "play.circle.fill").font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Text("600 pt  ·  \(Int((duration * 1000).rounded())) ms").monospacedDigit().font(.callout)
-                }
-                TimelineView(.animation(minimumInterval: 1.0 / 90, paused: start == .distantPast)) { time in
-                    let t = duration == 0 ? 1 : Pace.progress(time.date.timeIntervalSince(start) / duration)
-                    Canvas { context, size in
-                        draw(&context, size, t)
-                    }
-                    .frame(height: 65)
-                }
-                .task(id: start) {
-                    guard start != .distantPast else { return }
-                    try? await Task.sleep(for: .milliseconds(370))
-                    if !Task.isCancelled { start = .distantPast }
-                }
+        HStack(spacing: 2.5) {
+            ForEach(0..<5) { i in
+                Capsule()
+                    .fill(LinearGradient(colors: [InkPaper.iris, InkPaper.sea], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 2.5, height: bar(i))
             }
-            .padding(.horizontal, 16).padding(.top, 13).padding(.bottom, 10)
-            .foregroundStyle(.white)
-            .background(
-                LinearGradient(
-                    colors: [Color(red: 0.16, green: 0.115, blue: 0.41), Color(red: 0.38, green: 0.27, blue: 0.81)],
-                    startPoint: .bottomLeading, endPoint: .topTrailing), in: RoundedRectangle(cornerRadius: 16))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Preview a 600 point move in \(Int(duration * 1000)) milliseconds")
-        .help("Play a scaled preview. Your real pointer stays put.")
+        .frame(width: 24, height: 22)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: level)
+        .accessibilityHidden(true)
+    }
+    private func bar(_ i: Int) -> CGFloat {
+        let quiet = [5.0, 11, 16, 9, 5]
+        return quiet[i] + (reduceMotion ? 0 : min(1, max(0, level)) * [8.0, 9, 6, 11, 7][i])
     }
 }
 
 struct Controller: View {
     @ObservedObject var pilot: Pilot
-    @Environment(\.colorScheme) private var scheme
-    private var accent: Color {
-        scheme == .dark ? Color(red: 0.72, green: 0.67, blue: 1) : Color(red: 0.31, green: 0.22, blue: 0.76)
-    }
+    @State private var typing = false
+    @State private var hovering = false
+    @FocusState private var editing: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
     private var off: Bool { pilot.phase == .off }
     private var voice: Bool { pilot.mode == .voice }
-    private var local: Bool { pilot.mode == .local }
-    private var ready: Bool {
-        pilot.access && pilot.screen && (!voice || pilot.microphone) && (local || !pilot.key.isEmpty)
+    private var canCompose: Bool {
+        pilot.phase == .ready && !pilot.working && pilot.review == nil && pilot.camera == .idle
+    }
+    private var composer: Bool { canCompose && (!voice || typing) }
+    private var sources: [URL] { pilot.board.blocks.last(where: { !$0.sources.isEmpty })?.sources ?? [] }
+    private var details: Bool {
+        pilot.review != nil || pilot.camera == .waiting || pilot.capture != nil || !pilot.feedback.isEmpty
+            || !sources.isEmpty
     }
     private var title: String {
-        if off { return pilot.setup ? "Setup" : "Glide" }
+        if pilot.camera == .active { return "Checking camera" }
+        if off { return "Glide" }
         if pilot.phase == .starting { return "Connecting" }
-        if pilot.camera == .waiting { return "Camera check" }
-        if pilot.review != nil { return "Review step" }
-        if pilot.working { return "Working" }
-        return voice ? "Listening" : (local ? "Local control" : "Text control")
+        if pilot.review != nil || pilot.camera == .waiting { return "Check first" }
+        if pilot.working { return pilot.progress.isEmpty ? "Working" : pilot.progress }
+        return voice ? "Listening" : pilot.mode.rawValue
     }
-    private var privacy: String {
-        if local { return "Uses your main display and Mac controls locally. No microphone or OpenAI connection." }
-        return (voice ? "Live microphone audio and commands" : "Commands")
-            + " go to OpenAI. Visual tasks send main-display images. Current facts use web search. Use a private workspace."
+
+    private func start(_ mode: Mode) {
+        typing = false
+        pilot.mode = mode
+        pilot.start()
     }
-    private var example: String {
-        switch pilot.mode {
-        case .voice: return "Speak naturally. You can give several steps at once."
-        case .text: return "Describe a task or ask about what’s on screen."
-        case .local: return "Type a short command using an app or control name."
-        }
-    }
-    private func openSetup() {
-        pilot.updateAccess()
-        pilot.refreshTraces()
-        pilot.setup.toggle()
+    private func closeSetup() {
+        pilot.desktop.releaseKeyboard()
+        pilot.setup = false
         pilot.status("Ready when you are.")
     }
-    private var header: some View {
-        HStack(spacing: 9) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 35, height: 35).accessibilityHidden(
-                true)
-            Text(title).font(.system(size: 18, weight: .semibold))
-            Spacer()
+    private func showSetup() {
+        pilot.clearDisplay()
+        pilot.mode = .voice
+        pilot.updateAccess()
+        pilot.setup = true
+    }
+    private func focusComposer() {
+        guard composer else { return }
+        pilot.desktop.panel?.makeKey()
+        editing = true
+    }
+    private func submit() {
+        editing = false
+        pilot.submit()
+        if pilot.command.isEmpty { typing = false }
+    }
+    private var options: some View {
+        Menu {
             if off {
-                Button(action: openSetup) {
-                    Image(systemName: pilot.setup ? "chevron.backward" : "gearshape").frame(width: 28, height: 28)
-                }.disabled(pilot.camera == .active).accessibilityLabel(pilot.setup ? "Back" : "Setup").help(
-                    pilot.setup ? "Back" : "Key and permissions")
-                Button {
-                    NSApp.terminate(nil)
-                } label: {
-                    Image(systemName: "xmark").frame(width: 28, height: 28)
-                }.accessibilityLabel("Quit Glide").help("Quit Glide")
-            } else {
-                Button {
-                    pilot.stop()
-                } label: {
-                    Label("Stop", systemImage: "stop.fill").font(.headline).foregroundStyle(.red)
-                        .padding(.horizontal, 12).frame(height: 30)
-                        .background(.red.opacity(0.1), in: Capsule())
-                }.help("Stop sharing and end this session")
-            }
-        }.buttonStyle(.plain)
-    }
-    @ViewBuilder private var status: some View {
-        if pilot.failed || pilot.message != "Ready when you are." {
-            Text(pilot.message).lineLimit(5).fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(pilot.failed ? Color.red : Color.primary)
-                .accessibilityLabel("Status. " + pilot.message)
-        }
-    }
-    private func permission(_ label: String, _ scope: String, _ icon: String, _ granted: Bool) -> some View {
-        HStack {
-            Image(systemName: icon).foregroundStyle(accent).frame(width: 22)
-            Text(label)
-            Spacer()
-            if granted {
-                Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary).font(.callout)
-            } else {
-                Button("Allow") { pilot.permissions(scope) }.accessibilityLabel("Allow " + label)
-            }
-        }.frame(height: 28)
-    }
-    private var setup: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !local {
-                Text("OpenAI API key").font(.headline)
-                SecureField("Use your existing key", text: $pilot.key).textFieldStyle(.roundedBorder).controlSize(
-                    .large
-                )
-                .accessibilityLabel("OpenAI API key for this session")
-                Text("A key entered here stays in memory until you quit.").font(.callout).foregroundStyle(.secondary)
+                Button("Type a command…", systemImage: "keyboard") { start(.text) }
+                Button("Local commands…", systemImage: "macwindow") { start(.local) }
                 Divider()
-            }
-            HStack {
-                Text("Mac permissions").font(.headline)
-                Spacer()
-                Button("Check again", systemImage: "arrow.clockwise") { pilot.updateAccess() }.buttonStyle(.link)
-            }
-            if voice { permission("Microphone", "Microphone", "mic", pilot.microphone) }
-            permission("Accessibility", "Accessibility", "accessibility", pilot.access)
-            permission("Screen Recording", "ScreenCapture", "rectangle.dashed.badge.record", pilot.screen)
-            if voice {
+                Button("Preview overlay", systemImage: "scribble") { pilot.previewOverlay() }
+                Button("Check camera once", systemImage: "camera") { pilot.lookOnce() }
                 Divider()
-                Toggle("Allow voice confirmation for highlighted clicks", isOn: $pilot.voiceClicks)
-                    .help(
-                        "Anyone nearby could confirm the highlighted click. Typing, keys and drags always require the button."
-                    )
-            }
-            Text("If macOS asks, reopen Glide. Then click Check again.").font(.callout).foregroundStyle(.secondary)
-        }
-    }
-    private var home: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Control mode").fontWeight(.medium)
-                Spacer()
-                Picker("Control mode", selection: $pilot.mode) {
-                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).controlSize(.large)
-            }
-            MotionPreview(pace: pilot.pace)
-            HStack {
-                Text("Pointer speed").fontWeight(.medium)
-                Spacer()
-                Picker("Pointer speed", selection: $pilot.pace) {
-                    ForEach(Pace.allCases) { Text($0.rawValue).tag($0) }
-                }.labelsHidden()
-            }
-            Text(example).font(.body).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                if pilot.camera == .active {
-                    Button("Cancel camera check") { pilot.cancel() }
-                } else {
-                    Button("Check camera once", systemImage: "camera") { pilot.lookOnce() }
-                        .help("Classify one frame on this Mac. No upload or saved photo.")
-                    Spacer()
-                    if !pilot.board.empty {
-                        Button("Clear") { pilot.clearDisplay() }
-                    } else {
-                        Button("Preview overlay", systemImage: "scribble") { pilot.previewOverlay() }
+                Button("Setup…", systemImage: "gearshape", action: showSetup)
+                Menu("Controls") {
+                    Toggle("Review clicks and typing", isOn: $pilot.reviewInputs)
+                    if pilot.reviewInputs {
+                        Toggle("Allow voice approval for clicks", isOn: $pilot.voiceClicks)
+                    }
+                    Picker("Pointer animation", selection: $pilot.pace) {
+                        ForEach(Pace.allCases) { Text($0.rawValue).tag($0) }
                     }
                 }
-            }.buttonStyle(.link).font(.callout)
-        }
-    }
-    private var traceControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Trace next session", isOn: $pilot.traceNext)
-                .toggleStyle(.switch).controlSize(.small).font(.body.weight(.medium))
-            if pilot.traceNext {
-                Text(
-                    voice
-                        ? "Stores transcripts, commands, plans and results on this Mac for 24 hours. Transcription can cost extra. Avoid private details."
-                        : "Stores commands, plans and results on this Mac for 24 hours. Avoid private details."
-                )
-                .fixedSize(horizontal: false, vertical: true)
-                .font(.callout).foregroundStyle(.secondary)
+            } else {
+                if voice && canCompose {
+                    Button(typing ? "Hide keyboard" : "Type a command…", systemImage: "keyboard") {
+                        typing.toggle()
+                        if typing { focusComposer() } else { pilot.desktop.releaseKeyboard() }
+                    }
+                }
+                Button("Cancel command", systemImage: "xmark") { pilot.cancel() }
+                Button("Stop session", systemImage: "stop.fill") { pilot.stop() }
             }
-            if pilot.lastTrace != nil {
-                HStack {
-                    Button("Show latest trace", systemImage: "folder") { pilot.showTrace() }
-                    Spacer()
-                    Button("Delete trace", role: .destructive) { pilot.deleteTrace() }
-                }.buttonStyle(.link).font(.callout)
-            }
-        }
-    }
-    private var offline: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            if pilot.setup && pilot.camera != .active { setup } else { home }
             Divider()
-            traceControls
-            status
-            Text(privacy).font(.callout).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
-            Button {
-                if !pilot.setup && !ready { openSetup() } else { pilot.start() }
-            } label: {
-                Label(
-                    (!pilot.setup && !ready ? "Set up " : "Start ") + pilot.mode.rawValue.lowercased()
-                        + (voice ? "" : " control"),
-                    systemImage: voice ? "mic.fill" : local ? "cursorarrow" : "keyboard"
-                )
-                .font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 39)
-                .foregroundStyle(.white).background(Color(red: 0.32, green: 0.225, blue: 0.76), in: Capsule())
-            }
-            .buttonStyle(.plain).disabled((pilot.setup && !ready) || pilot.camera == .active).opacity(
-                pilot.setup && !ready ? 0.46 : 1)
+            Button("Quit Glide") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 28, height: 28).contentShape(Rectangle())
         }
+        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+        .accessibilityLabel("Glide menu").help("Commands and settings")
     }
-    private var active: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            if voice {
-                HStack(spacing: 8) {
-                    Image(systemName: "mic.fill").foregroundStyle(accent)
-                    ProgressView(value: pilot.level, total: 1).tint(accent).accessibilityLabel("Microphone level")
-                    Text("Mic + screen").font(.callout).foregroundStyle(.secondary)
-                }
+    private func permission(_ name: String, _ scope: String, _ symbol: String, _ granted: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).frame(width: 19).foregroundStyle(InkPaper.iris).accessibilityHidden(true)
+            Text(name)
+            Spacer()
+            if granted {
+                Label("Allowed", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(InkPaper.sea)
+            } else {
+                Button("Allow") { pilot.permissions(scope) }
+                    .accessibilityLabel("Allow " + name).controlSize(.regular)
             }
-            if pilot.trace != nil && pilot.traceWarning.isEmpty {
-                Label("Saving a local trace for 24 hours", systemImage: "doc.text")
-                    .font(.callout.weight(.medium)).foregroundStyle(accent)
+        }.frame(minHeight: 30)
+    }
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 9) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 32, height: 32)
+                    .accessibilityHidden(true)
+                Text("Set up Glide").font(.system(size: 19, weight: .semibold))
+                Spacer()
+                Button(action: closeSetup) {
+                    Image(systemName: "xmark").frame(width: 28, height: 28)
+                }.buttonStyle(.plain).accessibilityLabel("Close setup").help("Back to the notch")
             }
-            if !pilot.progress.isEmpty { Text(pilot.progress).font(.callout).foregroundStyle(accent) }
-            if !pilot.heard.isEmpty {
-                Text(pilot.heard).font(.system(size: 16, weight: .medium)).lineLimit(3).truncationMode(.middle)
+            VStack(spacing: 5) {
+                if voice { permission("Microphone", "Microphone", "mic", pilot.microphone) }
+                permission("Accessibility", "Accessibility", "accessibility", pilot.access)
+                permission(
+                    "Screen Recording", "ScreenCapture", "rectangle.inset.filled.and.person.filled", pilot.screen)
             }
-            HStack(alignment: .top) {
-                if pilot.working || pilot.phase == .starting {
-                    Image(systemName: "waveform").symbolEffect(.variableColor.iterative).foregroundStyle(accent)
-                        .accessibilityHidden(true)
-                }
-                status
-            }
-            if !pilot.board.empty || pilot.capture != nil {
-                if let image = pilot.capture {
-                    Image(decorative: image, scale: 1).resizable().scaledToFit().frame(maxHeight: 148)
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                        .onDrag { NSItemProvider(object: NSImage(cgImage: image, size: .zero)) }
-                        .accessibilityLabel("Main display screenshot. Drag to share.")
-                }
-                if let block = pilot.board.blocks.last(where: { !$0.sources.isEmpty }) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if pilot.message != block.body { Text(verbatim: block.body).lineLimit(4) }
-                        ForEach(block.sources, id: \.self) { source in
-                            Link(destination: source) {
-                                Label(source.host ?? "Source", systemImage: "link").lineLimit(1)
-                            }.help(source.absoluteString)
-                        }
+            if pilot.mode != .local {
+                Divider()
+                if pilot.savedKey {
+                    HStack {
+                        Label("Key saved in Keychain", systemImage: "key.fill")
+                        Spacer()
+                        Button("Forget") { pilot.forgetKey() }.accessibilityLabel("Forget saved OpenAI API key")
+                    }
+                } else {
+                    SecureField("OpenAI API key", text: $pilot.key)
+                        .textFieldStyle(.roundedBorder).controlSize(.large)
+                        .accessibilityLabel("OpenAI API key")
+                    HStack {
+                        Text("Kept until you quit.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Save to Keychain") { pilot.saveKey() }
+                            .disabled(pilot.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }.font(.callout)
                 }
-                HStack {
-                    Button("Clear", systemImage: "eraser") { pilot.clearDisplay() }.buttonStyle(.link)
-                    Spacer()
-                    Text("Clears after 1 min").foregroundStyle(.secondary)
-                }.font(.callout)
+                Text(
+                    voice
+                        ? "When you start, OpenAI receives live audio and commands. Visual tasks share screen images."
+                        : "OpenAI receives your commands. Visual tasks share screen images."
+                )
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            Text("Glide can click and type. Press Esc twice to stop.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            if pilot.failed {
+                Text(pilot.message).foregroundStyle(InkPaper.apricot).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if pilot.mode != .local {
+                    Button("Use offline") { start(.local) }.buttonStyle(.link).tint(InkPaper.iris)
+                        .help("Use local commands without a key or microphone")
+                } else {
+                    Button("Voice setup", action: showSetup).buttonStyle(.link).tint(InkPaper.iris)
+                }
+                Spacer()
+                Button(voice ? "Done" : "Start " + pilot.mode.rawValue.lowercased()) {
+                    if voice { closeSetup() } else { start(pilot.mode) }
+                }.buttonStyle(.borderedProminent).tint(Color(red: 0.37, green: 0.27, blue: 0.79))
+                    .controlSize(.large).disabled(!pilot.readyToStart)
+            }
+        }
+        .padding(.horizontal, 30).padding(.top, 14).padding(.bottom, 20).frame(width: 354)
+        .task {
+            while pilot.setup && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled && pilot.setup { pilot.updateAccess() }
+            }
+        }
+    }
+    private var entry: some View {
+        HStack(spacing: 6) {
+            TextField(pilot.mode == .local ? "Local command" : "Type a command", text: $pilot.command)
+                .textFieldStyle(.plain).focused($editing)
+                .onSubmit { Task { @MainActor in submit() } }
+                .accessibilityLabel("Glide command")
+            Button(action: submit) {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 19))
+                    .frame(width: 28, height: 28).foregroundStyle(InkPaper.iris)
+            }.buttonStyle(.plain).accessibilityLabel("Run command").disabled(pilot.command.isEmpty)
+        }
+    }
+    private var strip: some View {
+        HStack(spacing: 5) {
+            if off && pilot.camera == .idle {
+                Button {
+                    start(.voice)
+                } label: {
+                    HStack(spacing: 8) {
+                        Wave(level: 0)
+                        Text(hovering ? "Start" : "Glide").font(.system(size: 14, weight: .semibold, design: .rounded))
+                    }.frame(minWidth: 75, minHeight: 30).contentShape(Rectangle())
+                }
+                .onHover { hovering = $0 }
+                .accessibilityLabel("Start Glide voice control").help("Start voice control · Share mic and screen")
+            } else if composer {
+                if voice {
+                    Image(systemName: "mic.fill").foregroundStyle(InkPaper.sea).accessibilityLabel("Mic on")
+                }
+                entry
+            } else {
+                if voice && !off { Wave(level: pilot.level) }
+                Text(title).font(.body.weight(.medium)).lineLimit(1)
+                    .frame(maxWidth: 174)
+                    .accessibilityLabel(voice && !off ? title + ". Microphone and screen session." : title)
+            }
+            if composer || details { Spacer(minLength: 0) }
+            if !pilot.board.empty || pilot.capture != nil {
+                Button {
+                    pilot.clearDisplay()
+                } label: {
+                    Image(systemName: "eraser").frame(width: 28, height: 28)
+                }.accessibilityLabel("Clear overlay").help("Clear overlay")
+            }
+            if !off || pilot.camera == .active {
+                Button {
+                    if off { pilot.cancel() } else { pilot.stop() }
+                } label: {
+                    Image(systemName: "stop.fill").font(.system(size: 11))
+                        .foregroundStyle(Color(red: 1, green: 0.48, blue: 0.5))
+                        .frame(width: 26, height: 26).background(.white.opacity(0.11), in: Circle())
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                }.accessibilityLabel("Stop Glide").help("Stop · Esc twice")
+            }
+            if pilot.camera == .idle && pilot.review == nil { options }
+        }
+        .buttonStyle(.plain).padding(.horizontal, 23).frame(minHeight: composer ? 42 : 36)
+    }
+    @ViewBuilder private var contextual: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if pilot.camera == .waiting {
+                Text("Check one camera frame on this Mac? Nothing is saved or uploaded.")
                 HStack {
                     Button("Cancel") { pilot.cancel() }
                     Spacer()
-                    Button("Check one frame", systemImage: "camera") { pilot.lookOnce() }
-                        .buttonStyle(.borderedProminent).tint(.indigo)
-                }.controlSize(.large)
-            } else if let proposal = pilot.review {
-                VStack(alignment: .leading, spacing: 8) {
-                    ScrollView {
-                        Text(proposal.action.title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                    }.frame(height: proposal.action.title.count > 42 ? 66 : 21)
-                    if pilot.voiceClicks, voice, case .click = proposal.action {
-                        Text("Confirm by voice to click the highlighted control.").font(.callout)
-                    }
-                    HStack {
-                        Button("Cancel") { pilot.cancel() }
-                        Spacer()
-                        Button("Run step") { pilot.approve() }.buttonStyle(.borderedProminent).tint(.indigo)
-                    }.controlSize(.large)
-                }.padding(12).background(accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-            } else if pilot.phase == .ready {
-                if pilot.working {
-                    Button("Cancel command") { pilot.cancel() }
-                } else {
-                    HStack {
-                        TextField(voice ? "Or type a command" : "Type a command", text: $pilot.command)
-                            .textFieldStyle(.roundedBorder).controlSize(.large).onSubmit {
-                                Task { @MainActor in pilot.submit() }
-                            }
-                        Button {
-                            pilot.submit()
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill").font(.system(size: 26)).foregroundStyle(accent)
-                        }.buttonStyle(.plain).accessibilityLabel("Run command").disabled(pilot.command.isEmpty)
-                    }
+                    Button("Check one frame") { pilot.lookOnce() }.buttonStyle(.borderedProminent)
                 }
+            } else if let proposal = pilot.review {
+                Text("Review in " + proposal.focus.app).foregroundStyle(.secondary)
+                ScrollView {
+                    Text(proposal.action.title).frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }.frame(height: proposal.action.title.count > 38 ? 65 : 21)
+                if pilot.canConfirmByVoice { Text("You can also confirm this click by voice.").font(.callout) }
+                HStack {
+                    Button("Cancel") { pilot.cancel() }
+                    Spacer()
+                    Button("Run step") { pilot.approve() }.buttonStyle(.borderedProminent)
+                }
+            } else if !pilot.feedback.isEmpty {
+                Text(pilot.feedback).lineLimit(8).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(pilot.failed ? InkPaper.apricot : Color.white)
+                    .accessibilityLabel("Status. " + pilot.feedback)
             }
-            if !pilot.route.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(pilot.route).fontWeight(.medium).foregroundStyle(accent)
-                    if !pilot.times.isEmpty {
-                        Text(pilot.times.joined(separator: "  ·  ")).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                }.font(.callout)
+            if let image = pilot.capture {
+                Image(decorative: image, scale: 1).resizable().scaledToFit().frame(maxHeight: 145)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .onDrag { NSItemProvider(object: NSImage(cgImage: image, size: .zero)) }
+                    .accessibilityLabel("Main display screenshot. Drag to share.")
             }
-            Divider()
-            Text("Main display   ·   Press Esc twice to stop").font(.callout).foregroundStyle(.secondary)
-        }
+            ForEach(sources, id: \.self) { source in
+                Link(destination: source) { Label(source.host ?? "Source", systemImage: "link").lineLimit(1) }
+                    .help(source.absoluteString).tint(InkPaper.iris)
+            }
+        }.controlSize(.large).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 28).padding(.top, 4).padding(.bottom, 16)
     }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
-            if !pilot.traceWarning.isEmpty {
-                Text(pilot.traceWarning).font(.callout).foregroundStyle(.orange).fixedSize(
-                    horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            if pilot.setup && off {
+                setup
+            } else {
+                strip
+                if details { contextual }
             }
-            if off { offline } else { active }
         }
-        .padding(18).frame(width: 380, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if off {
-                if pilot.setup { pilot.updateAccess() }
-                pilot.refreshTraces()
+        .frame(width: pilot.setup && off ? 354 : composer || details ? 338 : nil)
+        .fixedSize()
+        .background(Notch().fill(Color.black))
+        .overlay(Notch().stroke(.white.opacity(contrast == .increased ? 0.65 : 0.12), lineWidth: 1))
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
+        .onChange(of: pilot.phase) { _, phase in
+            if phase == .off {
+                typing = false
+                editing = false
+                hovering = false
+            }
+            if phase == .ready && !voice { focusComposer() }
+        }
+        .onChange(of: pilot.setup) { _, open in
+            if open {
+                typing = false
+                editing = false
             }
         }
     }

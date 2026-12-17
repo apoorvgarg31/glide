@@ -7,34 +7,39 @@ final class GlidePanel: NSPanel {
 
     init(pilot: Pilot) {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 410),
-            styleMask: [.titled, .nonactivatingPanel, .fullSizeContentView], backing: .buffered, defer: false)
+            contentRect: NSRect(x: 0, y: 0, width: 160, height: 36),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = "Glide"
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
-        isMovableByWindowBackground = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         let view = NSHostingView(
             rootView: Controller(pilot: pilot)
-                .ignoresSafeArea()
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { [weak self] size in
                     Task { @MainActor [weak self] in self?.fit(size) }
                 })
         view.sizingOptions = []
         contentView = view
-        let screen = NSScreen.screens.first?.visibleFrame ?? frame
-        setFrameTopLeftPoint(CGPoint(x: screen.maxX - frame.width - 20, y: screen.maxY - 20))
         pilot.desktop.panel = self
+        fit(view.fittingSize)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(recenter),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
+    @objc func recenter() { fit(frame.size) }
     private func fit(_ size: CGSize) {
-        guard size.height > 0, abs(frame.height - size.height) > 0.5 else { return }
-        var rect = frame
-        rect.origin.y = frame.maxY - ceil(size.height)
-        rect.size.height = ceil(size.height)
-        setFrame(constrainFrameRect(rect, to: screen), display: true)
+        guard size.height > 0, size.width > 0, let screen = NSScreen.screens.first else { return }
+        let width = ceil(size.width)
+        let height = ceil(size.height)
+        let top = min(screen.visibleFrame.maxY, screen.frame.maxY - screen.safeAreaInsets.top)
+        let rect = NSRect(x: floor(screen.frame.midX - width / 2), y: top - height, width: width, height: height)
+        guard frame != rect else { return }
+        setFrame(rect, display: true)
+        invalidateShadow()
     }
 
     // An accessory panel has no Edit menu to forward these commands.
@@ -68,7 +73,8 @@ final class GlidePanel: NSPanel {
             withExtendedLifetime(delegate) { app.run() }
         }
         func applicationDidFinishLaunching(_ notification: Notification) {
-            pilot.refreshTraces(restoreTimers: true)
+            _ = TraceFiles.latest(in: TraceFiles.directory, restoreTimers: true)
+            pilot.firstRun()
             panel = GlidePanel(pilot: pilot)
             panel?.orderFrontRegardless()
             NSWorkspace.shared.notificationCenter.addObserver(
@@ -84,6 +90,7 @@ final class GlidePanel: NSPanel {
             }
         }
         func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+            panel?.recenter()
             panel?.orderFrontRegardless()
             return true
         }

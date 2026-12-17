@@ -24,7 +24,7 @@ extension Check {
         print(
             "Simulated function call, actual native launch. Previously running: \(wasRunning). Foreground verified: \(active)."
         )
-        print(pilot.message, pilot.times)
+        print(pilot.message)
         check(!pilot.failed && !pilot.working && active)
         check((messages.last?["item"] as? Object)?["type"] as? String == "function_call_output")
         pilot.stop()
@@ -38,7 +38,7 @@ extension Check {
         check((input["format"] as! Object)["rate"] as? Int == 24000)
         check((input["turn_detection"] as! Object)["type"] as? String == "semantic_vad")
         check(((Realtime.configuration(microphone: false)["session"] as! Object)["audio"]) == nil)
-        check((session["tools"] as! [Object]).first?["name"] as? String == "control_mac")
+        check((session["tools"] as! [Object]).compactMap { $0["name"] as? String } == ["control_mac", "act"])
 
         let variants = ["low", "minimal"]
         for effort in variants {
@@ -114,9 +114,30 @@ extension Check {
         check(Realtime.summaryPrefix(#"{"summary":"Open "#) == "Open ")
         check(Realtime.summaryPrefix(#"{"summary":"See \"A\"","steps":[{"target":"private"#) == "See \"A\"")
         check(Realtime.summaryPrefix(#"{"steps":[{"target":"secret"}]}"#) == nil)
+        check(Realtime.operationPrefix(#"{"op":"sear"#) == nil)
+        check(Realtime.operationPrefix(#"{ "op": "search", "target":"private"#) == .search)
+        check(Realtime.operationPrefix(#"{"target":"search","op":"click"}"#) == nil)
         func arguments(_ pairs: [(String, String)], _ summary: String = "Arrange my workspace") throws -> String {
             let args: Object = ["summary": summary, "steps": pairs.map { ["op": $0.0, "target": $0.1] }]
             return String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
+        }
+        for (op, target) in [
+            ("app", "Blue Studio"), ("website", "shop.example"), ("folder", "Downloads"), ("new_tab", ""),
+            ("maximize", ""), ("search", "café 🎧"), ("type", "  hello  "), ("click", "Next"),
+            ("double_click", "Example"), ("point", "Find"), ("key", "tab"), ("scroll", "down"),
+        ] {
+            let short = #"{"op":"\#(op)","target":"\#(target)"}"#
+            let long = try arguments([(op, target)])
+            check(try Plan.decode(short, single: true).steps == Plan.decode(long).steps)
+            check(short.utf8.count < long.utf8.count)
+        }
+        for bad in [
+            #"{"op":"app","target":"../Other"}"#, #"{"op":"search","target":"a\nb"}"#,
+            #"{"op":"website","target":"https://shop.example/private"}"#, #"{"op":"key","target":"cmd+q"}"#,
+            #"{"op":"type","target":"text","steps":[]}"#, #"{"op":"camera","target":""}"#,
+            #"{"op":"approve_click","target":""}"#, #"{"op":"type"}"#, #"{"op":"search","target":""}"#,
+        ] {
+            rejects { _ = try Plan.decode(bad, single: true) }
         }
         for invalid in [
             [("app", "/tmp/Program")], [("app", "A"), ("stop", "")], [("folder", "..")], [("shell", "bad")],
@@ -143,6 +164,15 @@ extension Check {
             ]))
         check(sequence.steps.count == 4 && sequence.steps.last?.intent == .visual)
         check(sequence.steps.last?.goal == "Search for headphones on the current site")
+        let onPage = try Plan.decode(
+            arguments([
+                ("website", "shop.example"), ("search", "Café headphones 🎧"), ("inspect", "Compare the ratings"),
+            ]))
+        check(onPage.steps.map(\.intent.kind) == ["website", "search", "inspect"])
+        check(onPage.steps[1].intent == .search("Café headphones 🎧"))
+        for query in ["", " ", "new\nline", String(repeating: "a", count: 241)] {
+            rejects { _ = try Plan.decode(arguments([("search", query)])) }
+        }
         let mixed = try Plan.decode(arguments([("screen", "search"), ("maximize", ""), ("app", "ChatGPT")]))
         check(mixed.steps.map(\.intent) == [.visual, .maximize, .activate("ChatGPT")])
         let windows = try Plan.decode(
@@ -219,6 +249,7 @@ extension Check {
             "delta": #" tabs","steps":[{"op":"app","target":"X"}]}"#,
         ])
         check(pilot.message == "Opening tabs" && delivered.isEmpty)
+        check(pilot.progress == "Opening tabs" && pilot.feedback.isEmpty)
         let requests = [("app", "Chrome"), ("website", "youtube.com"), ("website", "amazon.co.uk")]
         try done(first, requests)
         try await settled()
@@ -229,6 +260,7 @@ extension Check {
         let output = sent.last!["item"] as! Object
         check(output["call_id"] as? String == "unit-" + first && output["type"] as? String == "function_call_output")
         check((output["output"] as? String)?.contains("3 of 3") == true)
+        check(pilot.progress.isEmpty)
         try done(first, requests)
         check(delivered.count == 3, "duplicate response must never execute")
         try speak("two")
@@ -280,9 +312,65 @@ extension Check {
         try await settled()
         check(delivered.suffix(2) == [.activate("A"), .activate("B")])
         check(sent.suffix(2).compactMap { ($0["item"] as? Object)?["call_id"] as? String } == ["groupA", "groupB"])
+        let compact: Object = [
+            "type": "function_call", "name": "act", "call_id": "short", "status": "completed",
+            "arguments": #"{"op":"app","target":"Blue Studio"}"#,
+        ]
+        let initial = delivered.count
+        for status in ["cancelled", "incomplete", "failed", "mixed", "completed"] {
+            try speak("compact-" + status)
+            let id = token()
+            let metadata = ["glide_turn": id]
+            try wire.receive(["type": "response.created", "response": ["metadata": metadata, "id": id] as Object])
+            try wire.receive([
+                "type": "response.function_call_arguments.delta", "response_id": id, "delta": compact["arguments"]!,
+            ])
+            try wire.receive(["type": "response.function_call_arguments.done", "response_id": id])
+            try wire.receive(["type": "response.output_text.delta", "response_id": id, "delta": "Starting"])
+            check(pilot.progress == "Opening" && delivered.count == initial)
+            let final: Object = [
+                "metadata": metadata, "status": status == "mixed" ? "completed" : status,
+                "output": status == "mixed" ? [compact, grouped[0]] : [compact],
+            ]
+            var stale = final
+            stale["id"] = "older-response"
+            try wire.receive(["type": "response.done", "response": stale])
+            check(pilot.working && delivered.count == initial)
+            try wire.receive(["type": "response.done", "response": final])
+            try wire.receive(["type": "response.done", "response": final])
+            try await settled()
+            check(delivered.count == initial + (status == "completed" ? 1 : 0))
+        }
+        check(delivered.last == .activate("Blue Studio"))
         try speak("nine")
         try done(token(), [("stop", "")])
         check(pilot.phase == .off)
+        var interrupted = [Object]()
+        var actions = [Intent]()
+        let worker = Pilot(key: "") { intent in
+            actions.append(intent)
+            if actions.count == 2 { try await Task.sleep(for: .seconds(3)) }
+            return "OK"
+        }
+        let client = worker.conversation { interrupted.append($0) }
+        try client.receive(["type": "session.updated"])
+        worker.receive(
+            .plan(
+                ["ongoing"],
+                try Plan.decode(
+                    arguments([
+                        ("app", "First"), ("website", "shop.example"), ("app", "Third"),
+                    ]))))
+        for _ in 0..<100 where actions.count < 2 { try await Task.sleep(for: .milliseconds(4)) }
+        try client.receive(["type": "input_audio_buffer.speech_started", "item_id": "correction"])
+        let report = (interrupted.last?["item"] as? Object)?["output"] as? String ?? ""
+        check(report.contains("1 of 3 steps (app)") && report.contains("Navigation may have started"))
+        check(!report.contains("shop.example") && !report.contains("First"))
+        worker.receive(.plan(["new"], try Plan.decode(arguments([("app", "Replacement")]))))
+        for _ in 0..<100 where worker.working { try await Task.sleep(for: .milliseconds(4)) }
+        check(actions == [.activate("First"), .website(try Plan.site("shop.example")), .activate("Replacement")])
+        check(!worker.failed && worker.progress.isEmpty)
+        worker.stop()
         // A late event from the previous socket cannot affect another session.
         try wire.receive(["type": "session.updated"])
         check(pilot.phase == .off)

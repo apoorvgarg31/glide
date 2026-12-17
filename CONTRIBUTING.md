@@ -17,7 +17,7 @@ The tests simulate network replies and input. They need no API key. The [optiona
 | Understanding a request and its follow-ups | [Plan](Sources/Plan.swift), [Realtime](Sources/Realtime.swift) | [Conversation](Tests/Conversation.swift) |
 | The panel and drawings | [Controller](Sources/Controller.swift), [Canvas](Sources/Canvas.swift), [Diagram](Sources/Diagram.swift) | [Annotations](Tests/Annotations.swift) |
 | Desktop actions and stopping | [Pilot](Sources/Pilot.swift), [Desktop](Sources/Desktop.swift) | [Offline](Tests/Offline.swift) |
-| Local trace retention | [SessionTrace](Sources/SessionTrace.swift), [TraceFiles](Sources/TraceFiles.swift) | [Trace](Tests/Trace.swift) |
+| Local credentials and legacy file expiry | [Keychain](Sources/Keychain.swift), [TraceFiles](Sources/TraceFiles.swift) | [Trace](Tests/Trace.swift) |
 
 ## Send a pull request
 

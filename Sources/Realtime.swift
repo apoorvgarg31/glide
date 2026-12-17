@@ -50,12 +50,10 @@ final class SampleConverter: @unchecked Sendable {
 final class Realtime {
     enum Signal {
         case ready, thinking, accepted
-        case begin(String)
-        case transcript(String, String?)
-        case transcriptionUnavailable
+        case begin
         case level(Double)
         case plan([String], Plan)
-        case preview(String)
+        case preview(String, operation: Plan.Operation? = nil)
         case message(String)
         case failure(Error)
     }
@@ -72,34 +70,32 @@ final class Realtime {
     private var typed: String?
     private var responseID: String?
     private var draft = ""
+    private var draftType: String?
     private let onSignal: (Signal) -> Void
     private let microphone: Bool
-    private var transcribe: Bool
     private let testTransport: ((Object) -> Void)?
 
     init(
-        microphone: Bool, transcribe: Bool = false, transport: ((Object) -> Void)? = nil,
+        microphone: Bool, transport: ((Object) -> Void)? = nil,
         onSignal: @escaping (Signal) -> Void
     ) {
         self.microphone = microphone
-        self.transcribe = microphone && transcribe
         self.testTransport = transport
         self.onSignal = onSignal
     }
 
-    static func configuration(microphone: Bool, transcribe: Bool = false) -> Object {
+    static func configuration(microphone: Bool) -> Object {
         var session: Object = [
             "type": "realtime", "instructions": Plan.instructions, "output_modalities": ["text"],
-            "tools": [Plan.tool], "tool_choice": "auto", "reasoning": ["effort": "low"],
+            "tools": [Plan.tool, Plan.single], "tool_choice": "auto", "reasoning": ["effort": "low"],
         ]
         if microphone {
             let detection: Object = [
                 "type": "semantic_vad", "eagerness": "high", "interrupt_response": false, "create_response": false,
             ]
-            var input: Object = [
+            let input: Object = [
                 "format": ["type": "audio/pcm", "rate": 24000] as Object, "turn_detection": detection,
             ]
-            if transcribe { input["transcription"] = ["model": "gpt-transcribe"] }
             session["audio"] = ["input": input]
         }
         return ["type": "session.update", "session": session]
@@ -126,7 +122,7 @@ final class Realtime {
                 self?.fail(GlideError("Realtime did not connect. Check the network and model access."))
             }
         }
-        send(Self.configuration(microphone: microphone, transcribe: transcribe))
+        send(Self.configuration(microphone: microphone))
         receiver = Task { [weak self] in
             do {
                 while !Task.isCancelled {
@@ -178,6 +174,7 @@ final class Realtime {
     private func clearDraft() {
         responseID = nil
         draft = ""
+        draftType = nil
         typed = nil
     }
     func cancel() {
@@ -202,7 +199,13 @@ final class Realtime {
         }
     }
 
-    // Only a leading summary is displayable. Partial JSON never enters the executor.
+    // A complete leading op can warm a read-only lookup. Never display the target or execute partial JSON.
+    static func operationPrefix(_ json: String) -> Plan.Operation? {
+        guard let prefix = json.range(of: #"^\s*\{\s*"op"\s*:\s*"[a-z_]+""#, options: .regularExpression)
+        else { return nil }
+        return Plan.Operation(rawValue: String(json[prefix].split(separator: "\"").last ?? ""))
+    }
+
     static func summaryPrefix(_ json: String) -> String? {
         guard let start = json.range(of: #"^\s*\{\s*"summary"\s*:\s*""#, options: .regularExpression) else {
             return nil
@@ -232,16 +235,11 @@ final class Realtime {
             guard microphone, let id = event["item_id"] as? String else { return }
             cancel()
             utterance = id
-            onSignal(.begin(id))
+            onSignal(.begin)
         case "input_audio_buffer.committed":
             guard let utterance, event["item_id"] as? String == utterance else { return }
             self.utterance = nil
             request()
-        case "conversation.item.input_audio_transcription.completed",
-            "conversation.item.input_audio_transcription.failed":
-            guard transcribe, let id = event["item_id"] as? String else { return }
-            let success = event["type"] as? String == "conversation.item.input_audio_transcription.completed"
-            onSignal(.transcript(id, success ? event["transcript"] as? String : nil))
         case "response.created":
             guard let waiting, let response = event["response"] as? Object,
                 (response["metadata"] as? Object)?["glide_turn"] as? String == waiting
@@ -249,17 +247,23 @@ final class Realtime {
             responseID = response["id"] as? String
             onSignal(.accepted)
         case "response.output_text.delta", "response.function_call_arguments.delta":
+            // Keep raw arguments out of a subsequent text preview in the same response.
             guard waiting != nil, let responseID, responseID == event["response_id"] as? String,
+                let type = event["type"] as? String, draftType == nil || draftType == type,
                 let delta = event["delta"] as? String, draft.utf8.count + delta.utf8.count <= 2048
             else { return }
+            draftType = type
             draft += delta
-            if event["type"] as? String == "response.output_text.delta" {
+            if type == "response.output_text.delta" {
                 onSignal(.preview(String(draft.prefix(160))))
+            } else if let op = Self.operationPrefix(draft), let activity = op.activity {
+                onSignal(.preview(activity, operation: op))
             } else if let summary = Self.summaryPrefix(draft) {
                 onSignal(.preview(summary))
             }
         case "response.done":
             guard let response = event["response"] as? Object else { return }
+            if let responseID, let id = response["id"] as? String, id != responseID { return }
             let token = (response["metadata"] as? Object)?["glide_turn"] as? String
             let items = response["output"] as? [Object] ?? []
             let calls = items.filter { $0["type"] as? String == "function_call" }
@@ -283,11 +287,12 @@ final class Realtime {
                     throw GlideError("Incomplete tool call. No actions taken.")
                 }
                 let plans = try calls.map { call -> Plan in
-                    guard call["name"] as? String == "control_mac",
+                    let single = call["name"] as? String == "act"
+                    guard single ? calls.count == 1 : call["name"] as? String == "control_mac",
                         call["status"] as? String == "completed" || call["status"] == nil,
                         let args = call["arguments"] as? String
                     else { throw GlideError("Unsupported tool. No actions taken.") }
-                    return try Plan.decode(args, typed: typed)
+                    return try Plan.decode(args, typed: typed, single: single)
                 }
                 onSignal(.plan(ids, try Plan.combine(plans)))
             } catch {
@@ -297,12 +302,6 @@ final class Realtime {
         case "error":
             let error = event["error"] as? Object
             let code = error?["code"] as? String
-            if transcribe, !configured, let field = error?["param"] as? String, field.contains("input.transcription") {
-                transcribe = false
-                onSignal(.transcriptionUnavailable)
-                send(Self.configuration(microphone: microphone))
-                return
-            }
             if code == "response_cancel_not_active" { return }
             if code == "rate_limit_exceeded" { throw GlideError("Realtime rate limit reached.") }
             let label = (code ?? "connection").filter { $0.isLetter || $0 == "_" }.prefix(48)
@@ -353,9 +352,14 @@ final class Realtime {
         }
     }
     private func fail(_ error: Error) {
-        guard socket != nil else { return }
+        guard let socket else { return }
+        let status = (socket.response as? HTTPURLResponse)?.statusCode
         close()
-        onSignal(.failure(error))
+        if status == 401 || status == 403 {
+            onSignal(.failure(GlideError("Check your OpenAI key and Realtime access in Setup.")))
+        } else {
+            onSignal(.failure(error))
+        }
     }
     func close() {
         clearDraft()

@@ -15,5 +15,5 @@ fi
 echo "Building Glide from this folder. No administrator access or API key is needed."
 /usr/bin/make install INSTALL_DIR="$HOME/Applications"
 if [[ ${1:-} == "--no-open" ]]; then exit 0; fi
-echo "Opening Glide. Choose Preview overlay to try it without an API key."
+echo "Opening Glide. Close setup and open the notch menu to preview the overlay without a key."
 /usr/bin/open "$HOME/Applications/Glide.app"

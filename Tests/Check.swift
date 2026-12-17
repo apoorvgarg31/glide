@@ -43,6 +43,7 @@ struct Check {
         check(icon?.isValid == true)
         NSApp.applicationIconImage = icon
         let pilot = Pilot(key: "")
+        check(!pilot.reviewInputs)
         let panel = GlidePanel(pilot: pilot)
         check(panel.title == "Glide")
         check(panel.styleMask.contains(.nonactivatingPanel) && pilot.phase == .off)
@@ -59,6 +60,29 @@ struct Check {
             try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/\(name).png"))
         }
         try await capture("home")
+        check(panel.isOpaque == false && panel.styleMask.contains(.borderless))
+        check(panel.frame.width <= 195 && panel.frame.height <= 42)
+        if let screen = NSScreen.screens.first {
+            check(abs(panel.frame.midX - screen.frame.midX) < 2)
+            check(panel.frame.maxY <= screen.visibleFrame.maxY + 1)
+        }
+        check(!pilot.readyToStart)
+        pilot.access = true
+        pilot.screen = true
+        pilot.mode = .local
+        check(pilot.readyToStart)
+        pilot.mode = .text
+        check(!pilot.readyToStart)
+        pilot.key = "test-only"
+        check(pilot.readyToStart)
+        pilot.mode = .voice
+        check(!pilot.readyToStart)
+        pilot.microphone = true
+        check(pilot.readyToStart)
+        pilot.key = ""
+        pilot.access = false
+        pilot.microphone = false
+        pilot.screen = false
         pilot.previewOverlay()
         check(pilot.board.blocks.count == 2 && pilot.board.ink.count == 1 && pilot.phase == .off)
         check(pilot.desktop.canvas?.ignoresMouseEvents == true && pilot.desktop.canvas?.isKeyWindow == false)
@@ -67,26 +91,42 @@ struct Check {
         check(pilot.board.empty && pilot.desktop.canvas == nil)
         pilot.setup = true
         try await capture("setup", true)
-        pilot.traceNext = true
-        try await capture("trace", true)
-        pilot.traceNext = false
+        check(panel.frame.width <= 360 && panel.frame.height < 520)
+        pilot.reviewInputs = true
         pilot.setup = false
         pilot.phase = .ready
-        pilot.heard = "Click on the search button"
         pilot.message = "Review this step in Safari."
         pilot.level = 0.43
-        pilot.route = "Accessibility"
-        pilot.times = ["Plan 219 ms", "Labels 18 ms"]
+        try await capture("listening", true)
+        check(panel.frame.width < 235 && panel.frame.height <= 42)
+        pilot.receive(.thinking)
+        pilot.receive(.preview("Looking for wireless headphones in another tab"))
+        try await capture("preview", true)
+        check(panel.frame.width <= 335 && panel.frame.height <= 42)
+        pilot.receive(.begin)
+        check(pilot.progress.isEmpty && !pilot.working)
+        pilot.receive(.message("Listening."))
+        pilot.mode = .local
+        try await capture("typing", true)
+        check(panel.frame.height <= 48)
+        pilot.mode = .voice
+        pilot.status("Click where you want the text, then ask again.", error: true)
+        try await capture("error", true)
+        pilot.status("Ready")
         pilot.review = Proposal(
             action: .click(CGPoint(x: 600, y: 400), 1),
             focus: Focus(display: 1, bounds: surface.bounds, pid: 0, app: "Safari"), frame: fixture(), run: nil)
         try await capture("review")
         pilot.approve(spoken: true)
         check(pilot.review != nil && pilot.failed)
+        pilot.voiceClicks = true
+        check(pilot.canConfirmByVoice)
+        pilot.reviewInputs = false
+        check(!pilot.canConfirmByVoice)
         pilot.desktop.interrupted(true, false)
         check(pilot.review == nil && pilot.phase == .ready)
         pilot.desktop.interrupted(true, false)
-        check(pilot.phase == .off && pilot.heard.isEmpty && pilot.level == 0)
+        check(pilot.phase == .off && pilot.command.isEmpty && pilot.level == 0 && pilot.feedback.isEmpty)
         panel.orderOut(nil)
     }
     static func main() async throws {
@@ -103,6 +143,8 @@ struct Check {
             return
         }
         try inputs()
+        inputReview()
+        try await searchResults()
         try audio()
         try await services()
         try await conversationChecks()

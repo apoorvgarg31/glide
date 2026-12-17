@@ -28,36 +28,29 @@ struct Proposal {
 final class Pilot: ObservableObject {
     enum Phase { case off, starting, ready }
     @Published var phase = Phase.off
-    @Published var mode = Mode.voice {
-        didSet {
-            traceNext = false
-            status("Ready when you are.")
-        }
-    }
-    @Published var traceNext = false
-    @Published private(set) var trace: SessionTrace?
-    @Published private(set) var lastTrace: URL?
-    @Published private(set) var traceWarning = ""
-    private var planTurn: Int?
+    @Published var mode = Mode.voice
     private var stepStart = 0.0
-    private let traceDirectory: URL
     @Published var key: String
+    @Published private(set) var savedKey = false
+    @Published var reviewInputs = false
     @Published var voiceClicks = false
     @Published var command = ""
-    @Published var heard = ""
     @Published var level = 0.0
     @Published var message = "Ready when you are."
+    @Published private(set) var feedback = ""
+    private var dismissFeedback: Task<Void, Never>?
     @Published var failed = false
     @Published var working = false
     @Published var review: Proposal?
+    var canConfirmByVoice: Bool {
+        reviewInputs && voiceClicks && mode == .voice && review?.action.isClick == true
+    }
     @Published private(set) var board = Board()
     @Published private(set) var capture: CGImage?
     enum CameraState { case idle, waiting, active }
     @Published private(set) var camera = CameraState.idle
     private var clearTimer: Task<Void, Never>?
     @Published var pace = Pace.balanced { didSet { desktop.pace = pace } }
-    @Published var route = ""
-    @Published var times = [String]()
     @Published var setup = false
     @Published var access = false
     @Published var screen = false
@@ -71,7 +64,11 @@ final class Pilot: ObservableObject {
     private var steps: [Step] = []
     private var index = 0
     private var call: [String]?
+    private var pendingEffect = ""
     private var thinking = false
+    private var startingField: AXUIElement?
+    private var lookup:
+        (op: Plan.Operation, focus: Focus, window: AXUIElement, frame: Double, task: Task<[Candidate], Never>)?
     private var busyMoving = false
     private var thinkingSince = 0.0
     private var firstPreview: Int?
@@ -86,32 +83,81 @@ final class Pilot: ObservableObject {
 
     init(
         key: String = LocalSetup.readKey(),
-        traceDirectory: URL = TraceFiles.directory,
         native: @escaping @MainActor (Intent) async throws -> String = Applications.perform,
         cameraCheck: @escaping @Sendable () async throws -> Block = Camera.lookOnce
     ) {
-        self.traceDirectory = traceDirectory
         self.native = native
         self.cameraCheck = cameraCheck
         self.key = key
         desktop.interrupted = { [weak self] escape, moved in self?.intervene(escape: escape, moved: moved) }
     }
 
-    func status(_ text: String, error: Bool = false) {
+    func status(_ text: String, error: Bool = false, show: Bool = false) {
         failed = error
         message = text
+        guard error || show || !feedback.isEmpty else { return }
+        dismissFeedback?.cancel()
+        feedback = error || show ? text : ""
+        if !feedback.isEmpty {
+            dismissFeedback = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                if !Task.isCancelled { self?.feedback = "" }
+            }
+        }
+    }
+    var readyToStart: Bool {
+        access && screen && (mode != .voice || microphone)
+            && (mode == .local || OpenAI.validKey(key.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+    func firstRun() {
+        updateAccess()
+        if key.isEmpty, let saved = GlideKey.load() {
+            key = saved
+            savedKey = true
+        }
+        setup = !readyToStart
+    }
+    func saveKey() {
+        guard phase == .off, setup else { return }
+        do {
+            key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            try GlideKey.save(key)
+            savedKey = true
+            status("Saved in Keychain.")
+        } catch { status(describe(error), error: true) }
+    }
+    func forgetKey() {
+        guard phase == .off, setup, savedKey else { return }
+        do {
+            try GlideKey.forget()
+            savedKey = false
+            key = ""
+            status("Removed from Keychain.")
+        } catch { status(describe(error), error: true) }
     }
     func updateAccess() {
-        access = AXIsProcessTrusted()
-        screen = CGPreflightScreenCaptureAccess()
-        microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        let accessibility = AXIsProcessTrusted()
+        let recording = CGPreflightScreenCaptureAccess()
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        if access != accessibility { access = accessibility }
+        if screen != recording { screen = recording }
+        if microphone != mic { microphone = mic }
     }
     func permissions(_ scope: String) {
+        guard phase == .off else { return }
+        updateAccess()
         switch scope {
         case "Accessibility":
+            if access { return }
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        case "ScreenCapture": _ = CGRequestScreenCaptureAccess()
+        case "ScreenCapture":
+            if screen { return }
+            if CGRequestScreenCaptureAccess() {
+                updateAccess()
+                return
+            }
         case "Microphone":
+            if microphone { return }
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 Task {
                     _ = await AVCaptureDevice.requestAccess(for: .audio)
@@ -126,40 +172,13 @@ final class Pilot: ObservableObject {
         }
         updateAccess()
     }
-    func refreshTraces(restoreTimers: Bool = false) {
-        lastTrace = TraceFiles.latest(in: traceDirectory, restoreTimers: restoreTimers)
-    }
-    func showTrace() {
-        refreshTraces()
-        if let lastTrace { NSWorkspace.shared.activateFileViewerSelecting([lastTrace]) }
-    }
-    func deleteTrace() {
-        guard phase == .off, let lastTrace else { return }
-        do {
-            try TraceFiles.remove(lastTrace)
-            traceWarning = ""
-            refreshTraces()
-        } catch { status("Couldn’t delete the trace. Check file permissions.", error: true) }
-    }
-
-    func prepareTrace() throws {
-        traceWarning = ""
-        guard traceNext else { return }
-        traceNext = false
-        let session = try SessionTrace(directory: traceDirectory, key: key)
-        session.onFailure = { [weak self] in self?.traceWarning = "Trace stopped. Couldn’t save more details." }
-        trace = session
-        lastTrace = session.url
-        session.record("mode", detail: mode.rawValue)
-    }
-
     func start() {
         guard phase == .off, camera == .idle else { return }
         clearDisplay()
         key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         updateAccess()
         let online = mode != .local
-        guard !online || !key.isEmpty else {
+        guard !online || OpenAI.validKey(key) else {
             setup = true
             status("Enter your existing OpenAI key for this session.")
             return
@@ -169,27 +188,15 @@ final class Pilot: ObservableObject {
             status("Enable the missing permissions, then try again.", error: true)
             return
         }
-        do { try prepareTrace() } catch {
-            setup = true
-            status("Couldn’t start a private trace. Check storage or start without tracing.", error: true)
-            return
-        }
         setup = false
-        desktop.panel?.resignKey()
+        desktop.releaseKeyboard()
         session += 1
         let token = session
         phase = .starting
         Applications.beginSession()
-        status(online ? "Checking OpenAI model access…" : "Starting local control…")
+        status("Preparing the main display…")
         connection = Task { [self] in
             do {
-                if online {
-                    let service = OpenAI(key: key)
-                    api = service
-                    try await service.checkAccess()
-                    try Task.checkCancellation()
-                }
-                status("Preparing the main display…")
                 let observer = try await DisplayFeed.start { [weak self] in
                     Task { @MainActor in
                         if self?.session == token {
@@ -203,9 +210,11 @@ final class Pilot: ObservableObject {
                 }
                 feed = observer
                 try desktop.monitor()
-                if online, let api {
+                if online {
+                    let service = OpenAI(key: key)
+                    api = service
                     status("Connecting Realtime…")
-                    try conversation().open(using: api)
+                    try conversation().open(using: service)
                 } else {
                     connected()
                 }
@@ -216,7 +225,7 @@ final class Pilot: ObservableObject {
     }
     func conversation(transport: ((Object) -> Void)? = nil) -> Realtime {
         let token = session
-        let client = Realtime(microphone: mode == .voice, transcribe: trace != nil, transport: transport) {
+        let client = Realtime(microphone: mode == .voice, transport: transport) {
             [weak self] signal in
             guard let self, self.session == token else { return }
             self.receive(signal)
@@ -226,7 +235,6 @@ final class Pilot: ObservableObject {
     }
     private func connected() {
         phase = .ready
-        trace?.record("session_ready")
         status(mode == .voice ? "Listening. Tell me what to do on your Mac." : "Type a command for the front app.")
         log.notice("Session ready. Voice enabled: \(self.mode == .voice,privacy:.public)")
         sessionLimit = Task { [weak self] in
@@ -302,13 +310,12 @@ final class Pilot: ObservableObject {
         }
     }
     func stop(_ reason: String = "Stopped. Your Mac is yours.", error: Bool = false) {
+        desktop.releaseKeyboard()
         session += 1
         connection?.cancel()
         sessionLimit?.cancel()
         clearDisplay()
         invalidate()
-        trace?.finish(reason)
-        trace = nil
         Applications.endSession()
         desktop.unmonitor()
         voice?.close()
@@ -318,10 +325,7 @@ final class Pilot: ObservableObject {
         api?.close()
         api = nil
         level = 0
-        heard = ""
         command = ""
-        route = ""
-        times = []
         thinking = false
         log.notice("Session ended. Error: \(error,privacy:.public)")
         lastEscape = 0
@@ -347,29 +351,37 @@ final class Pilot: ObservableObject {
     }
     private func finish(_ reason: String) {
         if let call {
-            voice?.report(call, "\(reason). Completed \(index) of \(steps.count) steps. Never replay finished steps.")
+            let done = steps.prefix(index).map(\.intent.kind).joined(separator: ", ")
+            let actions = done.isEmpty ? "" : " (\(done))"
+            voice?.report(
+                call,
+                "\(reason). Completed \(index) of \(steps.count) steps\(actions). \(pendingEffect)Do not replay finished steps unless asked."
+            )
         }
-        if !steps.isEmpty {
-            trace?.record("plan_end", turn: planTurn, detail: "\(reason). Completed \(index) of \(steps.count).")
-        }
-        planTurn = nil
+        pendingEffect = ""
         call = nil
+        startingField = nil
         steps = []
         index = 0
         progress = ""
+        (desktop.panel as? GlidePanel)?.recenter()
     }
-    private func invalidate() {
+    private func cancelLookup() {
+        lookup?.task.cancel()
+        lookup = nil
+    }
+    private func invalidate(keepLookup: Bool = false) {
+        if !keepLookup { cancelLookup() }
         resetStep()
         finish("Interrupted")
         thinking = false
     }
     func cancel(_ text: String = "Cancelled. Ready for another command.") {
-        trace?.record("cancel", turn: planTurn, detail: text)
         voice?.cancel()
         clearDisplay()
         invalidate()
         log.notice("Cancelled pending work")
-        status(text)
+        status(text, show: phase == .ready)
     }
     private func intervene(escape: Bool, moved: Bool) {
         if escape {
@@ -390,55 +402,58 @@ final class Pilot: ObservableObject {
         case .ready: connected()
         case .level(let value): level = value
         case .failure(let error): failSession(error)
-        case .transcriptionUnavailable:
-            traceWarning = "Transcript unavailable. Recording plans and actions."
-            trace?.record("transcription_unavailable")
-        case .transcript(let id, let text):
-            trace?.transcript(id, text: text)
         case .accepted:
             let ms = elapsed(thinkingSince)
-            trace?.record("response_created", ms: ms)
             log.notice("Realtime response created in \(ms, privacy: .public) ms")
             if thinking, review == nil { status("Planning…") }
-        case .preview(let text):
+        case .preview(let text, let operation):
             guard thinking, review == nil, !text.isEmpty, text != message else { return }
             if firstPreview == nil {
                 let ms = elapsed(thinkingSince)
                 firstPreview = ms
-                trace?.record("first_preview", ms: ms)
                 log.notice("First Realtime preview in \(ms, privacy: .public) ms")
             }
+            let hint = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if !hint.isEmpty { progress = String(hint.prefix(48)) }
             status(text)
-        case .begin(let id):
+            if let op = operation, [.search, .point, .click, .double_click].contains(op),
+                lookup == nil, !(op == .search && reviewInputs), let frame = feed?.lastChange,
+                let focus = try? Focus.current(), let window = MacLabels.focusedWindow(focus.pid)
+            {
+                let scan = Task { await MacLabels.candidates(for: focus, searchOnly: op == .search) }
+                lookup = (op, focus, window, frame, scan)
+            }
+        case .begin:
             if review == nil {
                 invalidate()
-                heard = ""
                 status("Listening…")
             }
-            trace?.speech(id)
             thinking = true
         case .thinking:
             thinking = true
             thinkingSince = now()
             firstPreview = nil
-            trace?.record("response_requested")
             if review == nil {
-                route = "Realtime"
-                times = []
                 working = true
                 status("Request sent…")
+                // Pin the original insertion target while a spoken or typed request is being planned.
+                if feed != nil, let focus = try? Focus.current() {
+                    MacLabels.prepare(focus.pid)
+                    startingField = MacLabels.focusedElement(focus.pid)
+                }
             }
         case .message(let text):
-            trace?.record("no_action", ms: elapsed(thinkingSince), detail: text)
+            cancelLookup()
             thinking = false
+            progress = ""
+            startingField = nil
             working = false
-            status(text)
+            status(text, show: text != "Listening.")
             log.notice("Realtime replied without actions")
         case .plan(let id, let plan):
             guard phase == .ready else { return }
             thinking = false
             working = false
-            trace?.plan(plan, ms: elapsed(thinkingSince))
             switch plan.steps.first?.intent {
             case .stop:
                 stop()
@@ -446,10 +461,10 @@ final class Pilot: ObservableObject {
                 voice?.report(id, "Cancelled.")
                 cancel()
             case .approve:
-                let allowed = voiceClicks && mode == .voice && review?.action.isClick == true
-                trace?.record(allowed ? "confirmation_received" : "confirmation_denied")
-                voice?.report(id, allowed ? "Confirmation received." : "Button confirmation required.")
-                if allowed { approve(spoken: true) } else { status("Use Run step to confirm a highlighted action.") }
+                let allowed = canConfirmByVoice
+                let reason = review == nil ? "No click is waiting for review." : "Use Run step to confirm."
+                voice?.report(id, allowed ? "Confirmation received." : reason)
+                if allowed { approve(spoken: true) } else { status(reason) }
             default:
                 startPlan(plan, callID: id)
             }
@@ -464,22 +479,18 @@ final class Pilot: ObservableObject {
             return
         }
         command = ""
-        desktop.panel?.resignKey()
+        desktop.releaseKeyboard()
         if mode != .local {
             guard let voice else {
                 status("Realtime is disconnected.", error: true)
                 return
             }
             invalidate()
-            trace?.typed(text)
-            heard = text
             voice.submit(text)
             return
         }
-        trace?.typed(text)
         let intent = Intent.parseLocal(text)
         let localPlan = Plan(summary: text, steps: [Step(intent: intent, goal: text)])
-        trace?.plan(localPlan, ms: nil)
         switch intent {
         case .stop: stop()
         case .pause: cancel()
@@ -490,8 +501,7 @@ final class Pilot: ObservableObject {
 
     private func elapsed(_ start: Double) -> Int { Int((now() - start) * 1000) }
     private func note(_ name: String, since start: Double) {
-        if name != "Plan" { trace?.record("timing", turn: planTurn, step: index + 1, action: name, ms: elapsed(start)) }
-        times = Array((times + ["\(name) \(Int((now()-start)*1000)) ms"]).suffix(5))
+        log.info("\(name, privacy: .public) took \(self.elapsed(start), privacy: .public) ms")
     }
     private func launch(_ body: @escaping () async throws -> Void) {
         let token = revision
@@ -506,10 +516,8 @@ final class Pilot: ObservableObject {
                 log.error(
                     "Step \(self.index + 1, privacy: .public) \(kind, privacy: .public) failed in \(self.elapsed(self.stepStart), privacy: .public) ms. \(GlideError.reason(error), privacy: .public)"
                 )
-                trace?.record(
-                    "step_failed", turn: planTurn, step: index + 1, action: kind, ms: elapsed(stepStart),
-                    detail: describe(error))
                 desktop.marker.clear()
+                cancelLookup()
                 finish("Failed. No further steps attempted")
                 status(describe(error), error: true)
             }
@@ -518,19 +526,16 @@ final class Pilot: ObservableObject {
     }
 
     private func startPlan(_ plan: Plan, callID: [String]?) {
-        invalidate()
-        planTurn = trace?.turn
+        let original = startingField
+        invalidate(
+            keepLookup: callID != nil && plan.steps.count == 1 && lookup?.op.rawValue == plan.steps.first?.intent.kind)
+        if case .type = plan.steps.first?.intent { startingField = original }
         call = callID
         steps = plan.steps
-        heard = plan.summary
-        times = []
         if callID != nil {
-            if let firstPreview { times = ["First text \(firstPreview) ms"] }
-            note("Plan", since: thinkingSince)
             let elapsed = Int((now() - thinkingSince) * 1000)
             log.notice("Realtime returned a plan in \(elapsed,privacy:.public) ms")
         }
-        route = callID == nil ? "Local" : "Realtime"
         log.notice(
             "Validated plan. Online: \(callID != nil,privacy:.public). Steps: \(plan.steps.count,privacy:.public)")
         launch { [self] in try await executePlan() }
@@ -542,17 +547,22 @@ final class Pilot: ObservableObject {
         log.notice(
             "Step \(self.index + 1, privacy: .public) \(kind, privacy: .public) completed in \(ms, privacy: .public) ms"
         )
-        trace?.record("step_completed", turn: planTurn, step: index + 1, action: kind, ms: ms, detail: message)
+        pendingEffect = ""
         index += 1
     }
 
     private func executePlan() async throws {
         while index < steps.count {
             try Task.checkCancellation()
-            progress = steps.count > 1 ? "Step \(index+1) of \(steps.count)" : ""
             let step = steps[index]
+            switch step.intent {
+            case .search: progress = "Searching"
+            case .type: progress = "Typing"
+            case .activate, .website, .folder: progress = "Opening"
+            case .inspect, .visual: progress = "Looking"
+            default: progress = steps.count > 1 ? "Step \(index+1) of \(steps.count)" : ""
+            }
             stepStart = now()
-            trace?.record("step_started", turn: planTurn, step: index + 1, action: step.intent.kind)
             try await execute(step)
             try Task.checkCancellation()
             if review != nil || camera == .waiting { return }
@@ -563,14 +573,15 @@ final class Pilot: ObservableObject {
     }
 
     private func execute(_ step: Step) async throws {
-        route = "Mac"
         switch step.intent {
         case .activate, .website, .folder:
             let start = now()
             status("Opening…")
             log.notice("Requesting native navigation")
+            pendingEffect = "Navigation may have started. Check the current window before opening it again. "
             let result = try await native(step.intent)
             try Task.checkCancellation()
+            if let target = try? Focus.current() { MacLabels.prepare(target.pid) }
             note("Open", since: start)
             log.notice(
                 "Native navigation returned in \(Int((ProcessInfo.processInfo.systemUptime - start)*1000),privacy:.public) ms"
@@ -600,7 +611,6 @@ final class Pilot: ObservableObject {
             return
         case .lookup:
             guard let api else { throw GlideError("Use Voice or Text for current information.") }
-            route = "Web"
             status("Checking current sources…")
             let start = now()
             let result = try await api.answer(step.goal, image: nil)
@@ -622,7 +632,6 @@ final class Pilot: ObservableObject {
                 return
             }
             guard let api else { throw GlideError("Use Voice or Text to read the screen.") }
-            route = "Terra · read only"
             status("Reading the display…")
             let start = now()
             let result = try await api.answer(step.goal, image: frame.jpeg())
@@ -650,6 +659,7 @@ final class Pilot: ObservableObject {
         }
         let focus = try Focus.current()
         try desktop.guardFocus(focus)
+        let prepared = try await preparedControls(for: focus)
         switch step.intent {
         case .maximize:
             try MacLabels.maximize(focus)
@@ -659,7 +669,7 @@ final class Pilot: ObservableObject {
                 throw GlideError("Bring the browser to the front first.")
             }
             let action = Action.key("cmd+t")
-            let target = try await MacLabels.tabDestination {
+            let target = try await MacLabels.readyDestination {
                 try desktop.guardFocus(focus)
                 return try MacLabels.destination(focus.pid, for: action)
             }
@@ -671,21 +681,28 @@ final class Pilot: ObservableObject {
                 throw GlideError("Place the pointer over the content you want to scroll.")
             }
             try await perform(.scroll(p, 0, dy), focus: focus)
-        case .type(let value): try await propose(try Action.typing(value), focus: focus)
-        case .key(let key): try await propose(.key(key), focus: focus)
+        case .type(let value):
+            try await input(try Action.typing(value), focus: focus, originalField: index == 0 ? startingField : nil)
+        case .search(let query):
+            try await search(query, focus: focus, prepared: prepared)
+        case .key(let key): try await input(.key(key), focus: focus)
         case .locate(let name, let clicks):
             let t = now()
-            route = "Accessibility"
             status("Looking in \(focus.app)…")
-            let options = await MacLabels.candidates(for: focus)
+            let target: Candidate?
+            if let prepared, let match = Self.exact(name, in: prepared), MacLabels.stillMatches(match, focus: focus) {
+                target = match
+            } else {
+                target = Self.exact(name, in: await MacLabels.candidates(for: focus))
+            }
             try Task.checkCancellation()
             note("Labels", since: t)
-            if let target = Self.exact(name, in: options) {
+            if let target {
                 try desktop.guardFocus(focus)
                 if clicks == 0 {
                     try await perform(.move(target.point), focus: focus)
                 } else {
-                    try await propose(.click(target.point, clicks), focus: focus)
+                    try await input(.click(target.point, clicks), focus: focus)
                 }
             } else {
                 try await visual(Run(goal: step.goal, pointOnly: clicks == 0))
@@ -697,33 +714,146 @@ final class Pilot: ObservableObject {
         let matches = options.filter { Intent.words($0.title) == name }
         return matches.count == 1 ? matches.first : nil
     }
-    private func perform(_ action: Action, focus: Focus, destination: AXUIElement? = nil) async throws {
+
+    // A scan is good for one action. A different window stops input and a changed frame needs a fresh scan.
+    private func preparedControls(for focus: Focus) async throws -> [Candidate]? {
+        guard let lookup else { return nil }
+        if focus != lookup.focus || feed?.lastChange != lookup.frame { lookup.task.cancel() }
+        let options = await lookup.task.value
+        try Task.checkCancellation()
+        self.lookup = nil
+        try desktop.guardFocus(lookup.focus)
+        try MacLabels.verify(lookup.window, current: MacLabels.focusedWindow(focus.pid))
+        guard focus == lookup.focus, feed?.lastChange == lookup.frame, !options.isEmpty else { return nil }
+        log.info("Prepared controls available")
+        return options
+    }
+
+    private func search(_ query: String, focus: Focus, prepared: [Candidate]? = nil) async throws {
+        let action = try Action.typing(query)
+        let host: String?
+        if index > 0, case .website(let url) = steps[index - 1].intent { host = url.host } else { host = nil }
+        if !reviewInputs {
+            // A new tab can become frontmost before the web view has any controls.
+            let deadline = now() + (host == nil ? 0.65 : 2.2)
+            var first = prepared
+            repeat {
+                try desktop.guardFocus(focus)
+                if let field = try await MacLabels.focusSearch(focus, host: host, desktop: desktop, prepared: first),
+                    let window = MacLabels.focusedWindow(focus.pid),
+                    let before = try MacLabels.page(window, pid: focus.pid, field: field),
+                    MacLabels.matchesSite(before.url, host: host)
+                {
+                    try await input(action, focus: focus, originalField: field)
+                    try await perform(.key("enter"), focus: focus, destination: field) {
+                        guard MacLabels.queryMatches(query, field: field, focus: focus, host: before.url.host),
+                            let current = MacLabels.focusedWindow(focus.pid), CFEqual(current, window)
+                        else { throw GlideError("Please check the search box. I didn’t press Return.") }
+                    }
+                    pendingEffect = "Search already submitted. Results unconfirmed. Check the page before continuing. "
+                    log.notice("Search submitted in \(self.elapsed(self.stepStart), privacy: .public) ms")
+                    let submitted = now()
+                    try await before.waitForResults(query) { [self] in
+                        try desktop.guardFocus(focus)
+                        return try MacLabels.page(window, pid: focus.pid)
+                    }
+                    try desktop.guardFocus(focus)
+                    log.notice(
+                        "Search results confirmed in \(self.elapsed(submitted), privacy: .public) ms after Return")
+                    status("Search results confirmed.")
+                    return
+                }
+                if first != nil {
+                    first = nil
+                    continue
+                }
+                if now() >= deadline { break }
+                try await Task.sleep(for: .milliseconds(100))
+            } while now() < deadline
+        }
+        // Only fall back before any text or Return has been sent.
+        guard api != nil else {
+            if reviewInputs { throw GlideError("Use Text or Voice to review each search step.") }
+            throw GlideError("I couldn’t verify a search box on this page. Click the field and use “type” instead.")
+        }
+        let site = host.map { "on " + $0 } ?? "on the current website"
+        try await visual(
+            Run(
+                goal: "Search \(site) using its own search field. The literal query is \(String(reflecting: query)). "
+                    + "Confirm results for this query from the results page, never the input or suggestions. Do not submit twice."
+            ))
+    }
+    private func perform(
+        _ action: Action, focus: Focus, destination: AXUIElement? = nil, checkSearch: (() throws -> Void)? = nil
+    ) async throws {
         let t = now()
-        trace?.record("mac_action", turn: planTurn, step: index + 1, detail: action.title)
         busyMoving = true
-        defer { busyMoving = false }
-        try await desktop.execute(action, focus: focus, destination: destination)
+        let token = revision
+        defer { if revision == token { busyMoving = false } }
+        if action.isInput {
+            pendingEffect = "Input may already have reached the app. Check the screen before repeating it. "
+        }
+        try await desktop.execute(action, focus: focus, destination: destination, checkSearch: checkSearch)
         try Task.checkCancellation()
         note("Mac", since: t)
-        status("Performed \(action.title.lowercased()) in \(focus.app).")
+        if case .type = action {
+            status("Typed in \(focus.app).")
+        } else {
+            status("Performed \(action.title.lowercased()) in \(focus.app).")
+        }
     }
-    private func propose(_ action: Action, focus: Focus, frame: Frame? = nil, run: Run? = nil) async throws {
+    private func input(
+        _ action: Action, focus: Focus, frame: Frame? = nil, run: Run? = nil, originalField: AXUIElement? = nil
+    ) async throws {
         guard let feed else { throw GlideError("Screen sharing has stopped.") }
         try desktop.guardFocus(focus)
-        let destination = try MacLabels.destination(focus.pid, for: action)
-        if action == .key("cmd+t"), destination == nil { throw GlideError("The input target is unavailable.") }
+        let destination: AXUIElement?
+        if case .type = action {
+            destination = try await MacLabels.typingField(focus, action: action, desktop: desktop)
+            if originalField != nil { try MacLabels.verify(originalField, current: destination) }
+            // Native dictation is bound to an AX element, with no screen coordinates to compare.
+            if !reviewInputs, frame == nil, run == nil, let destination, MacLabels.selection(destination) != nil {
+                clearDisplay()
+                try await perform(action, focus: focus, destination: destination)
+                return
+            }
+        } else {
+            destination = try MacLabels.destination(focus.pid, for: action)
+        }
+        if case .key = action, destination == nil { throw GlideError("The input target is unavailable.") }
         let image: Frame
         if let frame { image = frame } else { image = try await feed.frame(for: focus, fresh: true) }
         try desktop.guardFocus(focus)
+        let proposal = Proposal(action: action, focus: focus, frame: image, run: run, destination: destination)
+        clearDisplay()
+        if !reviewInputs {
+            Marker.clearTargets(action.targets, avoiding: desktop.panel)
+            if MacLabels.canRunAutomatically(action, focus: focus, destination: destination) {
+                if run != nil, destination != nil { try MacLabels.verify(originalField, current: destination) }
+                try await performChecked(proposal)
+                return
+            }
+        }
         let points = action.targets
         let marks = points.count > 1 ? [points[0], points[points.count - 1]] : points
-        clearDisplay()
         desktop.marker.show(marks, avoiding: desktop.panel)
         log.notice("Waiting for human review")
-        trace?.record("review", turn: planTurn, step: index + 1, detail: action.title)
-        review = Proposal(action: action, focus: focus, frame: image, run: run, destination: destination)
+        review = proposal
         status("Review this step in \(focus.app).")
         expireReview()
+    }
+    private func performChecked(_ input: Proposal) async throws {
+        guard input.fresh, let feed else { throw GlideError("The proposed action has expired.") }
+        try desktop.guardFocus(input.focus)
+        let image = try await feed.frame(for: input.focus, fresh: true)
+        guard input.frame.matches(image, at: input.action.targets) else {
+            throw GlideError("That part of the screen changed. No action taken.")
+        }
+        try await perform(input.action, focus: input.focus, destination: input.destination)
+        if input.run == nil, input.action.isClick, index + 1 < steps.count {
+            // Give the app time to focus the clicked field before the next native step reads it.
+            try await Task.sleep(for: .milliseconds(180))
+        }
     }
     private func expireReview() {
         let token = revision
@@ -735,24 +865,13 @@ final class Pilot: ObservableObject {
     }
     func approve(spoken: Bool = false) {
         guard let approved = review, phase == .ready else { return }
-        if spoken {
-            guard voiceClicks, case .click = approved.action else {
-                status("Use the Run step button to confirm.", error: true)
-                return
-            }
+        if spoken && !canConfirmByVoice {
+            status("Use the Run step button to confirm.", error: true)
+            return
         }
-        trace?.record(
-            "approved", turn: planTurn, step: index + 1, ms: elapsed(approved.made), detail: spoken ? "Voice" : "Button"
-        )
         resetStep()
         launch { [self] in
-            guard approved.fresh, let feed else { throw GlideError("The proposed action has expired.") }
-            try desktop.guardFocus(approved.focus)
-            let image = try await feed.frame(for: approved.focus, fresh: true)
-            guard approved.frame.matches(image, at: approved.action.targets) else {
-                throw GlideError("That part of the screen changed. No action taken.")
-            }
-            try await perform(approved.action, focus: approved.focus, destination: approved.destination)
+            try await performChecked(approved)
             if let run = approved.run { try await visual(run) }
             try Task.checkCancellation()
             if review == nil {
@@ -773,10 +892,11 @@ final class Pilot: ObservableObject {
             let focus = try Focus.current()
             try desktop.guardFocus(focus)
             log.notice("Requesting a visual step")
-            route = "Terra · vision"
             status(run.prior == nil ? "Locating the next step…" : "Checking the new screen…")
             let t = now()
+            MacLabels.prepare(focus.pid)
             let image = try await feed.frame(for: focus, fresh: run.prior != nil || index > 0)
+            let field = reviewInputs || run.pointOnly ? nil : MacLabels.focusedElement(focus.pid)
             let jpeg = try image.jpeg()
             note("Image", since: t)
             let start = now()
@@ -786,29 +906,28 @@ final class Pilot: ObservableObject {
             note("Vision", since: start)
             switch result {
             case .message(let reply):
-                trace?.record("vision_message", turn: planTurn, step: index + 1, detail: reply)
-                if index + 1 < steps.count {
+                if index + 1 < steps.count || (steps.indices.contains(index) && steps[index].intent.kind == "search") {
                     throw GlideError(
                         reply + " Further steps paused because this step was not verified.",
                         diagnostic: "Unverified visual step.")
                 }
-                status(reply)
+                status(reply, show: true)
                 return
             case .verified(let detail):
-                trace?.record("vision_verified", turn: planTurn, step: index + 1, detail: detail)
-                status(detail)
+                status(detail, show: true)
                 return
             case .step(let step):
                 let action = step.action
-                trace?.record("vision_proposal", turn: planTurn, step: index + 1, detail: action.title)
                 guard run.history.suffix(2) != [action, action] else {
                     throw GlideError("Repeated action. Inspect the screen and take over.")
                 }
                 run.prior = step
                 run.history.append(action)
-                if action.review {
-                    try await propose(action, focus: focus, frame: image, run: run)
-                    return
+                if action.isInput {
+                    guard !run.pointOnly else { throw GlideError("Pointing cannot click or enter text.") }
+                    try await input(action, focus: focus, frame: image, run: run, originalField: field)
+                    if review != nil { return }
+                    continue
                 }
                 if action.point != nil {
                     let check = try await feed.frame(for: focus, fresh: true)

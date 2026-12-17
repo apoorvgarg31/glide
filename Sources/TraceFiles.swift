@@ -1,5 +1,6 @@
 import Foundation
 
+// Older builds promised to expire existing files after 24 hours. No new traces are written.
 enum TraceFiles {
     static var directory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
@@ -21,20 +22,6 @@ enum TraceFiles {
     }
 
     #if !TRACE_EXPIRY
-        static func prepare(_ folder: URL) throws {
-            let fs = FileManager.default
-            try fs.createDirectory(
-                at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let info = try fs.attributesOfItem(atPath: folder.path)
-            guard info[.type] as? FileAttributeType == .typeDirectory, info[.ownerAccountID] as? UInt32 == getuid(),
-                info[.posixPermissions] as? Int == 0o700
-            else { throw CocoaError(.fileWriteNoPermission) }
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            var url = folder
-            try url.setResourceValues(values)
-        }
-
         // The timer gets one filename, no inherited environment, audio, command text or key.
         static func scheduleRemoval(of file: URL) throws {
             let timer = Process()
