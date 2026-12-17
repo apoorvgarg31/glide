@@ -13,9 +13,6 @@ private final class FixtureService: URLProtocol {
         var status = 200
         var text = "{}"
         switch (url.path, request.httpMethod) {
-        case ("/v1/models/gpt-realtime-2.1", "GET"),
-            ("/v1/models/gpt-6.1-terra", "GET"):
-            break
         case ("/v1/responses", "POST"): text = Self.reply(Self.click)
         case ("/v1/slow", "GET"): status = 429
         default: status = 403
@@ -38,7 +35,9 @@ extension Check {
         conf.protocolClasses = [FixtureService.self]
         let client = OpenAI(key: "test-only", configuration: conf)
         defer { client.close() }
-        try await client.checkAccess()
+        let socket = try client.request("wss://api.openai.com/v1/realtime?model=" + OpenAI.speechModel)
+        check(socket.value(forHTTPHeaderField: "Authorization") == "Bearer test-only")
+        rejects { _ = try client.request("wss://example.org/realtime") }
         rejects { _ = try client.request("https://example.org/") }
         rejects { _ = try client.request("http://api.openai.com/") }
         do {
@@ -57,7 +56,7 @@ extension Check {
             check(false, "missing action")
             return
         }
-        check(step.action == .click(item.point, 1) && step.action.review)
+        check(step.action == .click(item.point, 1) && step.action.isInput)
         let next = try OpenAI.plan(name, image: jpeg, surface: surface, prior: step, history: ["Click"])
         let messages = next["input"] as! [Object]
         check(messages.count == 3 && (messages.last?["type"] as? String) == "computer_call_output")
@@ -76,9 +75,9 @@ extension Check {
         check(try decode(#"{"type":"move","x":300,"y":200},"# + click + #",{"type":"screenshot"}"#) == step.action)
         check(try decode(#"{"type":"scroll","scroll_y":390,"x":300,"y":200}"#) == .scroll(item.point, 0, 390))
         check(try decode(#"{"type":"keypress","keys":["Meta","L"]}"#) == .key("cmd+l"))
-        check(try decode(#"{"type":"type","text":"abc"}"#)?.review == true)
-        check(try decode(#"{"type":"drag","path":[{"x":3,"y":3},{"x":4,"y":4}]}"#)?.review == true)
-        check(try decode(#"{"type":"move","x":3,"y":3}"#)?.review == false)
+        check(try decode(#"{"type":"type","text":"abc"}"#)?.isInput == true)
+        check(try decode(#"{"type":"drag","path":[{"x":3,"y":3},{"x":4,"y":4}]}"#)?.isInput == true)
+        check(try decode(#"{"type":"move","x":3,"y":3}"#)?.isInput == false)
         for invalid in [
             click + "," + click, #"{"type":"click","x":600,"y":8}"#,
             #"{"type":"click","button":"right","x":3,"y":10}"#,

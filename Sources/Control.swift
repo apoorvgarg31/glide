@@ -70,7 +70,7 @@ enum Action: Equatable {
         if case .click = self { return true }
         return false
     }
-    var review: Bool {
+    var isInput: Bool {
         switch self {
         case .click, .type, .key, .drag: return true
         default: return false
@@ -119,6 +119,7 @@ enum Intent: Equatable {
     case maximize, newTab
     case scroll(Int)
     case type(String)
+    case search(String)
     case key(String)
     case locate(String, clicks: Int)
     case visual
@@ -138,6 +139,7 @@ enum Intent: Equatable {
         case .newTab: "new_tab"
         case .scroll: "scroll"
         case .type: "type"
+        case .search: "search"
         case .key: "key"
         case .locate(_, let count): count == 0 ? "point" : count == 1 ? "click" : "double_click"
         case .visual: "screen"
@@ -171,6 +173,7 @@ enum Intent: Equatable {
             if Action.keys[key] != nil { return .key(key) }
         }
         if raw.lowercased().hasPrefix("type ") { return .type(String(raw.dropFirst(5))) }
+        if raw.lowercased().hasPrefix("search ") { return .search(String(raw.dropFirst(7))) }
         for prefix in ["open ", "switch to ", "show ", "launch "] where text.hasPrefix(prefix) {
             return .activate(String(text.dropFirst(prefix.count)))
         }

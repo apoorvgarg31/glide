@@ -49,3 +49,15 @@ jobs:
           fi
           shasum -a 256 -c "$RUNNER_TEMP/glide.sha256"
           codesign --verify --strict --deep "$app"
+      - name: Verify the prebuilt Mac download
+        run: |
+          make package
+          (cd .build && shasum -a 256 -c Glide-macOS.zip.sha256)
+          ditto -x -k .build/Glide-macOS.zip "$RUNNER_TEMP/Unpacked Glide"
+          app="$RUNNER_TEMP/Unpacked Glide/Glide.app"
+          codesign --verify --strict --deep --all-architectures "$app"
+          for file in "$app/Contents/MacOS/Glide" "$app/Contents/Helpers/GlideTraceExpiry"; do
+            test -x "$file"
+            xcrun lipo "$file" -verify_arch arm64
+            xcrun lipo "$file" -verify_arch x86_64
+          done

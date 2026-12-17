@@ -10,10 +10,10 @@ The maintainer reviews reports for the latest release and the current `main` bra
 
 ## Use Glide safely
 
-- Start with **Preview overlay**. Grant Accessibility and Screen Recording only to the copy you intend to use. Voice also requires Microphone. Camera is optional.
+- Try **… → Preview overlay** while idle. Grant Accessibility and Screen Recording only to the copy you intend to use. Voice also requires Microphone. Camera is optional.
 - Use a private workspace. Visual requests can send the main display to OpenAI. Nearby voices can trigger actions while Voice is active.
-- Read proposed actions before confirming them. Keep voice confirmation off on a shared Mac. Press Escape twice or click **Stop** to end the session.
-- Keep your API key in the secure field. If you use file-based configuration, keep the file private and outside version control. Never attach it to a report.
-- An optional trace may contain sensitive text. Leave tracing off unless needed, and delete a trace early from the panel if appropriate.
+- Glide clicks and types automatically by default. On a shared Mac, enable **… → Controls → Review clicks and typing** and keep voice confirmation off. Check proposed actions before confirming. Press Escape twice or click **Stop** to end the session.
+- The secure field keeps your key in memory until quit. **Save to Keychain** stores it on this Mac. Remove it with **… → Setup → Forget**. If you use file-based configuration, keep the file private and outside version control. Never attach it to a report.
+- Glide does not record session traces. Files saved by earlier versions retain their original expiry time. A website can see the search text you enter there.
 
 See the [guide](docs/guide.md#limits-and-privacy) for what Glide sends and stores.
